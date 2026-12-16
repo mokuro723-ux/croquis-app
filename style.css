@@ -982,3 +982,39 @@ select { outline: none; text-align: center; font-weight: bold; appearance: none;
     #online-sel-count { flex-basis: 100%; margin: 0 0 2px; }
     #online-actions .panel-btn { flex: 1; }
 }
+
+/* 保存は常に右端に固定。小画面では他の操作が横に続くことを示す。 */
+#sk-topbar { overflow: hidden; flex-shrink: 0; }
+#sk-actions {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: inherit;
+    overflow-x: auto; scrollbar-width: thin; scrollbar-color: #777 transparent;
+}
+#sk-actions > * { flex-shrink: 0; }
+#sk-topbar #je-sksave {
+    min-width: 40px;
+    justify-content: center; margin-left: 6px; background: var(--accent); color: #00222b;
+    box-shadow: -6px 0 8px #161616;
+}
+#sk-export {
+    max-width: min(94vw, 620px); max-height: 94dvh; margin: auto; padding: 18px;
+    background: #232323; color: #fafafa; border: 1px solid #515151; border-radius: 16px;
+}
+#sk-export::backdrop { background: #000b; }
+#sk-export h2 { font-size: 1rem; }
+#sk-preview { display: block; max-width: 100%; max-height: 53dvh; margin: 12px auto; }
+#sk-export label { display: flex; gap: 8px; align-items: center; min-height: 42px; }
+#sk-export input { width: 20px; height: 20px; accent-color: var(--accent); }
+#sk-export p { color: #ccc; font-size: .84rem; line-height: 1.6; }
+#sk-export form { margin-top: 14px; display: flex; justify-content: flex-end; gap: 10px; }
+#sk-export button { min-height: 44px; }
+#sk-download { background: var(--accent); color: #00222b; }
+@media(max-width: 480px) {
+     #sk-actions, #sketch-tools .sk-panel { scrollbar-width: thin; scrollbar-color: #777 transparent; }
+    #sk-actions::-webkit-scrollbar, #sketch-tools .sk-panel::-webkit-scrollbar { display: block; height: 3px; }
+    #sk-actions::-webkit-scrollbar-thumb, #sketch-tools .sk-panel::-webkit-scrollbar-thumb { background: #777; }
+    #sketch-overlay #sk-topbar .sk-tbtn { min-width: 36px; justify-content: center; }
+}
+@media(max-height: 460px) and (orientation: landscape) {
+    #sketch-focus-btn { outline: 1px solid var(--accent); }
+    #sk-preview { max-height: 38dvh; }
+}

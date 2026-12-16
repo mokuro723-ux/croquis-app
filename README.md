@@ -18,6 +18,7 @@ js/
   app-timer.js      タイマー本体・音・背景色・ハードモード・MediaSession・PiP・スワイプ
                     （↑元は1本の app.js。行順を変えず5分割したもの）
   stats.js          統計
+  linejudge.js      線の採点エンジン
   sketch.js         描画モード（模写・記憶練習）。分割しない方針。先頭に目次コメント
   features.js       巡回シャッフル・ズーム&パン・クラスモード
   bindings.js       ボタン配線表（「このボタン何やってる?」はまずここ）
@@ -29,7 +30,7 @@ tests/              特性テスト・チェックスクリプト置き場（配
 docs/archive/       完了済み文書の保管
 ```
 
-> 読み込み順は `index.html` 内で **app-core → app-state → app-images → app-manage → app-timer → stats → sketch → features → bindings** の順。
+> 読み込み順は `index.html` 内で **app-core → app-state → app-images → app-manage → app-timer → stats → linejudge → sketch → features → bindings** の順。
 > この順番を変えないでください。
 
 ---
@@ -61,11 +62,20 @@ docs/archive/       完了済み文書の保管
 PWAはキャッシュが強力なため、順に試してください：
 
 1. `sw.js` の `CACHE_NAME` の数字を上げてデプロイしたか確認
-2. ページを **2回** 再読み込み
-3. それでもダメ → 開発者ツール → Application → Service Workers →「Unregister」→ 再読み込み
-4. スマホなら → アプリを完全に閉じて開き直す、またはブラウザのサイトデータを削除
+2. 通信できる状態で開き、更新準備の通知を確認する
+3. 描画をPNG保存し、同じアプリのタブとホーム画面版をすべて閉じてから開き直す
+4. サイトデータを削除すると、お気に入りや設定も消えるため、更新目的では削除しない
 
----
+## v79 の確認と配信
+
+- 端末設定 `.claude/settings.local.json` は手元だけで管理します。追跡解除後も以前のコミットには残ります。
+- 更新ファイルの取得に失敗した場合は、新規作成した不完全なキャッシュを破棄し、旧版を維持します。回帰テストでは模擬旧版からの更新失敗、再試行、オフライン再起動を確認します。外部検索も模擬応答で確認します。
+
+- 描画の履歴は同じページを開いている間だけ保持。画像送り直後はUndoで前の線を戻せます。ページを閉じる前にPNG保存してください。プレビューでは「お手本も一緒に保存」を選んだ場合のみ、見えている参考画像を含めます。
+- お気に入りのDBは従来どおりバージョン1。新しい行の name は識別子、displayName は表示名。HTTPSまたはlocalhostで画像の内容・素材URLを端末内でSHA-256により識別します。旧形式の同名タグ・スキップは区別できない場合は保留します。設定バックアップには画像本体は含まれません。
+- 配信時は .vercelignore の許可リストも更新し、tests/check-publication.ps1 で照合します。Gitの既存追跡ファイルには .gitignore は遡及しません。過去のコミットを含むリポジトリ公開と、配信ファイルだけの公開を区別してください。
+- Service Worker は配信範囲ごとにキャッシュを分け、全静的ファイルを取得できた版を使います。別の配信範囲と区別できない旧版の共有キャッシュは自動削除しません。
+- Edge と Python Playwright を利用できる環境で `python -X utf8 tests/regression.py` を実行。テストは一時プロファイル・ループバック限定のサーバーを使用します。実機確認は tests/smoke-checklist.md も参照。
 
 ## データ保存の仕組み
 

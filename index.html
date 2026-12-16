@@ -2,7 +2,8 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <meta name="referrer" content="no-referrer">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     
     <meta name="theme-color" content="#1e1e1e">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -348,13 +349,13 @@
     <div id="online-overlay" class="panel-overlay">
         <div class="panel-header">
             <span>🌐 オンライン素材ライブラリ</span>
-            <span class="panel-note">Wikimedia Commons / メトロポリタン美術館 オープンアクセス</span>
+            <span class="panel-note">検索語は選択した外部サービスに送信されます</span>
             <span class="spacer"></span>
             <button id="je-toggleonlinepanel" class="panel-btn ghost">✕ 閉じる</button>
         </div>
         <div id="online-cats"></div>
         <div id="online-searchrow">
-            <select id="online-source" class="panel-btn">
+            <select title="検索語は選択した外部サービスへ送信されます" id="online-source" class="panel-btn">
                 <option value="commons">写真 (Commons)</option>
                 <option value="met">美術 (MET)</option>
                 <option value="aic">素描・名画 (シカゴ美術館)</option>
@@ -375,11 +376,21 @@
     </div>
 
     <!-- ── スケッチ v4 ── -->
+    <dialog id="sk-export" aria-labelledby="sk-export-title">
+        <h2 id="sk-export-title">保存プレビュー</h2>
+        <canvas id="sk-preview" width="1" height="1" aria-label="保存する画像"></canvas>
+        <label><input type="checkbox" id="sk-export-ref"> お手本も一緒に保存</label>
+        <p id="sk-export-note" role="status"></p>
+        <form method="dialog">
+            <button class="panel-btn" type="submit">戻る</button>
+            <button class="panel-btn accent" type="button" id="sk-download">PNGを保存</button>
+        </form>
+    </dialog>
     <div id="sketch-overlay" class="panel-overlay">
         <!-- ── 上：1行のアイコンバー（最小限。常に1行） ── -->
         <div class="panel-header" id="sk-topbar">
             <button id="je-togglesketch" class="sk-tbtn ghost" title="描画モードを閉じる"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
-            <span class="sk-hsep"></span>
+            <div id="sk-actions" aria-label="描画メニュー">
             <button id="sketch-layout-btn" class="sk-tbtn" title="画像と描画スペースを左右に並べる（模写モード）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M3 4h8v16H3zM13 4h8v16h-8z"/></svg></button>
             <button id="sketch-focus-btn" class="sk-tbtn" title="集中モード：上下のバーを隠して描画領域を最大化（戻すボタンで復帰）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
             <button id="sketch-images-btn" class="sk-tbtn" title="画像を読み込む（フォルダ / ファイル / お気に入り / 参考画像）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
@@ -396,6 +407,7 @@
             <div id="sketch-split-wrap" style="display:none;">
                 <span>寄せ</span>
                 <input type="range" id="sketch-split" min="0" max="100" value="0" title="お手本と描画を中央へ寄せて隣接させる（横向き・並べる時のみ）">
+            </div>
             </div>
             <button id="je-skprevimage" class="sk-tbtn" title="前の絵へ戻る"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
             <button id="je-sknextimage" class="sk-tbtn" title="次の絵へ"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
@@ -575,6 +587,7 @@
                     <button class="sk-paper" data-bg="#f4f1ea" style="background:#f4f1ea" title="クリーム（白紙）"></button>
                     <label class="sk-paper sk-paper-custom" id="sketch-paper-custom-wrap" title="紙の色を自由に選ぶ"><input type="color" id="sketch-paper-custom" value="#1e1e1e"></label>
                     <span class="sk-vsep"></span>
+                    <button class="panel-btn" id="sk-pen-only" aria-pressed="false" title="指では描かず、2本指操作は残す">指描画 ON</button>
                     <button class="panel-btn" id="sketch-stab-btn" title="指で描くときに線を滑らかにする">手ブレ補正</button>
                     <span class="sk-set-label">強さ</span>
                     <input type="range" id="sketch-stab-strength" min="1" max="9" value="5">
