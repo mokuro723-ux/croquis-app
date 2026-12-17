@@ -28,7 +28,7 @@
             <button class="text-btn" id="btn-hm-show" style="display:none;">表示</button>
             <button class="text-btn" id="btn-hm-hide" style="display:none;">隠す</button>
         </div>
-        <div id="timer-label">00:30</div>
+        <button id="timer-label" title="時間の変更・やり直し" aria-haspopup="dialog" aria-controls="time-dialog">00:30</button>
         <div class="top-right">
             <button class="icon-btn" id="bg-btn" title="背景色"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"/></svg></button>
             <button class="icon-btn" id="mute-btn" title="音切替">
@@ -37,6 +37,30 @@
             <button id="je-togglebottompanel" class="icon-btn" title="メニュー開閉"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg></button>
         </div>
     </div>
+
+    <dialog id="time-dialog" aria-labelledby="time-title">
+        <form id="time-form">
+            <h2 id="time-title">1枚の練習時間</h2>
+            <div id="time-presets">
+                <button type="button" data-sec="30">30秒</button>
+                <button type="button" data-sec="45">45秒</button>
+                <button type="button" data-sec="60">1分</button>
+                <button type="button" data-sec="90">1分30秒</button>
+                <button type="button" data-sec="120">2分</button>
+                <button type="button" data-sec="180">3分</button>
+                <button type="button" data-sec="300">5分</button>
+                <button type="button" data-sec="600">10分</button>
+            </div>
+            <label for="time-input">秒数 または 分：秒（例 90、1:30、7m）</label>
+            <input id="time-input" type="text" autocomplete="off" maxlength="16" aria-describedby="time-preview">
+            <output id="time-preview" for="time-input"></output>
+            <p id="time-note"></p>
+            <div class="time-actions">
+                <button type="button" id="time-cancel">キャンセル</button>
+                <button type="submit" class="accent" id="time-apply">設定する</button>
+            </div>
+        </form>
+    </dialog>
 
     <div id="history-panel">
         <div id="history-header">
@@ -57,13 +81,13 @@
             <div id="fav-icon-large">★</div>
             <!-- 画像が1枚もないときだけ出す入口。ここから読み込めば下バーを探さなくていい -->
             <div id="empty-state">
-                <div id="empty-title">練習する画像を読み込みます</div>
+                <div id="empty-title">練習する画像を選ぶ</div>
                 <div id="empty-actions">
                     <button id="empty-folder-btn" class="accent">フォルダから読み込む</button>
                     <button id="empty-files-btn">画像ファイルを選ぶ</button>
                     <button id="empty-online-btn">オンライン素材から探す</button>
                 </div>
-                <div id="empty-hint">画像をこの画面にドラッグ＆ドロップしても読み込めます</div>
+                <div id="empty-hint"><span>ここに画像をドラッグ＆ドロップできます</span>上の時間を押して、1枚の練習時間を設定</div>
             </div>
         </div>
     </div>
@@ -98,7 +122,7 @@
         <button id="play-btn" class="accent" title="開始/一時停止"><svg viewBox="0 0 24 24" class="svg-icon" id="icon-play"><path d="M8 5v14l11-7z"/></svg></button>
         <button id="next-btn" title="次の画像"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
 
-        <select id="time-select">
+        <select id="time-select" aria-label="1枚の練習時間・クラス選択">
             <option value="30">30s</option>
             <option value="60">1m</option>
             <option value="120">2m</option>
@@ -392,14 +416,14 @@
             <button id="je-togglesketch" class="sk-tbtn ghost" title="描画モードを閉じる"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg></button>
             <div id="sk-actions" aria-label="描画メニュー">
             <button id="sketch-layout-btn" class="sk-tbtn" title="画像と描画スペースを左右に並べる（模写モード）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M3 4h8v16H3zM13 4h8v16h-8z"/></svg></button>
-            <button id="sketch-focus-btn" class="sk-tbtn" title="集中モード：上下のバーを隠して描画領域を最大化（戻すボタンで復帰）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg></button>
-            <button id="sketch-images-btn" class="sk-tbtn" title="画像を読み込む（フォルダ / ファイル / お気に入り / 参考画像）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
-            <button id="sketch-training-btn" class="sk-tbtn sk-train" title="トレーニング：並べる→グリッド→記憶で描く を自動で進行（覚える間にアタリ→自動で薄く→記憶で描く）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M20.57 14.86L22 13.43 20.57 12 17 15.57 8.43 7 12 3.43 10.57 2 9.14 3.43 7.71 2 5.57 4.14 4.14 2.71 2.71 4.14l1.43 1.43L2 7.71l1.43 1.43L2 10.57 3.43 12 7 8.43 15.57 17 12 20.57 13.43 22l1.43-1.43L16.29 22l2.14-2.14 1.43 1.43 1.43-1.43-1.43-1.43L22 16.29z"/></svg></button>
-            <button id="sketch-practice-tab" class="sk-tbtn" title="練習メニュー（お題・記憶・タイマー）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 3L1 9l11 6 9-4.91V17h2V9L12 3zM5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82z"/></svg><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
+            <button id="sketch-focus-btn" class="sk-tbtn" title="集中モード：上下のバーを隠して描画領域を最大化（戻すボタンで復帰）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg><span class="sk-caption">集中</span></button>
+            <button id="sketch-images-btn" class="sk-tbtn" title="画像を読み込む（フォルダ / ファイル / お気に入り / 参考画像）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/></svg><span class="sk-caption">画像</span><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
+            <button id="sketch-training-btn" class="sk-tbtn sk-train" title="トレーニング：並べる→グリッド→記憶で描く を自動で進行（覚える間にアタリ→自動で薄く→記憶で描く）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M20.57 14.86L22 13.43 20.57 12 17 15.57 8.43 7 12 3.43 10.57 2 9.14 3.43 7.71 2 5.57 4.14 4.14 2.71 2.71 4.14l1.43 1.43L2 7.71l1.43 1.43L2 10.57 3.43 12 7 8.43 15.57 17 12 20.57 13.43 22l1.43-1.43L16.29 22l2.14-2.14 1.43 1.43 1.43-1.43-1.43-1.43L22 16.29z"/></svg><span class="sk-caption">トレーニング</span></button>
+            <button id="sketch-practice-tab" class="sk-tbtn" title="練習メニュー（お題・記憶・タイマー）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 3L1 9l11 6 9-4.91V17h2V9L12 3zM5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82z"/></svg><span class="sk-caption">練習</span><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
             <span class="spacer"></span>
             <button id="sketch-peek-btn" class="sk-tbtn" title="一瞬だけ見る" style="display:none;"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg><span>見る</span></button>
             <button id="sketch-reveal-btn" class="sk-tbtn" title="答え合わせ" style="display:none;"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/></svg><span>答え</span></button>
-            <button id="sketch-refhide-btn" class="sk-tbtn" title="お手本の見え方（濃さを変える／完全に隠す）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
+            <button id="sketch-refhide-btn" class="sk-tbtn" title="お手本の見え方（濃さを変える／完全に隠す）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg><span class="sk-caption">お手本</span><svg viewBox="0 0 24 24" class="sk-caret"><path d="M7 10l5 5 5-5z"/></svg></button>
             <div id="sketch-imgopacity-wrap">
                 <span>画像</span>
                 <input type="range" id="sketch-imgopacity" min="10" max="100" value="50">
@@ -411,7 +435,7 @@
             </div>
             <button id="je-skprevimage" class="sk-tbtn" title="前の絵へ戻る"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg></button>
             <button id="je-sknextimage" class="sk-tbtn" title="次の絵へ"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg></button>
-            <button id="je-sksave" class="sk-tbtn" title="描いた絵を保存"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg></button>
+            <button id="je-sksave" class="sk-tbtn" title="描いた絵を保存"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg><span class="sk-caption">保存</span></button>
         </div>
         <div id="sketch-stage">
             <!-- お手本ズーム層：参考画像とその外枠だけを拡大／パン。
@@ -505,6 +529,22 @@
                 </div>
             </div>
             <button id="sk-tools-fab" title="ツールを表示"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M7 14c-1.66 0-3 1.34-3 3 0 1.31-1.16 2-2 2 .92 1.22 2.49 2 4 2 2.21 0 4-1.79 4-4 0-1.66-1.34-3-3-3zm13.71-9.37l-1.34-1.34a.9959.9959 0 0 0-1.41 0L9 12.25 11.75 15l8.96-8.96c.39-.39.39-1.02 0-1.41z"/></svg></button>
+            <button id="sk-focus-quick" class="sk-quick-trigger" aria-controls="sk-quick-pop" aria-expanded="false" title="描画ツール"><i></i><span>5</span></button>
+            <div id="sk-quick-pop" class="sk-pop" role="group" aria-label="描画ツール">
+                <div class="sk-quick-row">
+                    <strong id="sk-quick-name">ペン</strong>
+                    <button id="sk-quick-erase">消しゴム</button>
+                    <button id="sk-quick-done" class="accent">完了</button>
+                </div>
+                <div id="sk-quick-brushes"></div>
+                <div id="sk-quick-colors"></div>
+                <label>太さ<input id="sk-quick-size" type="range" min="1" max="80"><output id="sk-quick-width"></output></label>
+                <label>濃さ<input id="sk-quick-alpha" type="range" min="10" max="100"><output id="sk-quick-opacity"></output></label>
+                <div class="sk-quick-history">
+                    <button id="sk-quick-undo">元に戻す</button>
+                    <button id="sk-quick-redo">やり直す</button>
+                </div>
+            </div>
             <!-- 集中モードを抜けるための浮きボタン（集中モード中だけ表示。位置は利き手で左右切替） -->
             <button id="sketch-focus-exit" type="button" title="集中モードを抜ける（バーを戻す）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg></button>
         </div>
@@ -525,6 +565,10 @@
             <div id="sk-tabbody">
                 <!-- 描く -->
                 <div class="sk-panel active" data-tab="draw">
+                    <div id="sk-quick-dock">
+                        <button id="sk-quick-btn" class="sk-quick-trigger" aria-controls="sk-quick-pop" aria-expanded="false" title="太さ・濃さ・描き味"><i></i><span>5</span></button>
+                        <button class="sk-tbtn" id="sketch-eraser-btn" title="消しゴム"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zM4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z"/></svg><span>消しゴム</span></button>
+                    </div>
                     <button class="sk-color on" data-c="#ff4d5e" data-a="1" style="background:#ff4d5e" title="赤"></button>
                     <button class="sk-color" data-c="#1a1a1a" data-a="1" style="background:#1a1a1a" title="黒"></button>
                     <button class="sk-color" data-c="#f5f5f5" data-a="1" style="background:#f5f5f5" title="白"></button>
@@ -546,7 +590,6 @@
                     <input type="range" id="sketch-alpha" min="10" max="100" value="100" title="ペンの濃さ（薄くするとどの色でも当たり取りに使えます）">
                     <span class="sk-brush-preview" id="sketch-brush-preview" title="今のペンの色・太さ・濃さ"><span class="sk-brush-dot"></span></span>
                     <span class="sk-vsep"></span>
-                    <button class="sk-tbtn" id="sketch-eraser-btn" title="消しゴム"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M16.24 3.56l4.95 4.94c.78.79.78 2.05 0 2.84L12 20.53a4.008 4.008 0 0 1-5.66 0L2.81 17c-.78-.79-.78-2.05 0-2.84l10.6-10.6c.79-.78 2.05-.78 2.83 0zM4.22 15.58l3.54 3.53c.78.79 2.04.79 2.83 0l3.53-3.53-4.95-4.95-4.95 4.95z"/></svg><span>消しゴム</span></button>
                     <button class="sk-tbtn" id="sketch-eyedrop-btn" title="スポイト：お手本や描いた線の色を拾う（PCは I キー / Alt+クリックでも）"><svg viewBox="0 0 24 24" class="svg-icon"><path d="M20.71 5.63l-2.34-2.34a1 1 0 0 0-1.41 0l-3.12 3.12-1.23-1.22-1.41 1.41 1.22 1.23-7.42 7.42V19h3.75l7.42-7.42 1.23 1.22 1.41-1.41-1.22-1.23 3.12-3.12a1 1 0 0 0 0-1.41zM8.13 17H7v-1.13l6.44-6.44 1.13 1.13L8.13 17z"/></svg><span>スポイト</span></button>
                 </div>
                 <!-- 投げ縄 -->
