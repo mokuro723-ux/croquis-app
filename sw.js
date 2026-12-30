@@ -9,7 +9,7 @@
    ・将来ビルドを導入できるなら、ファイル内容のハッシュを自動でCACHE_NAMEに埋め込む
    （今は手動運用なので、上のコメントを目印にしてください）
    ============================================================ */
-const CACHE_NAME = 'croquis-timer-v82';
+const CACHE_NAME = 'croquis-timer-v83';
 const scope = self.registration.scope;
 const cachePrefix = 'croquis:' + scope + ':';
 const activeCache = cachePrefix + CACHE_NAME;
@@ -31,6 +31,7 @@ const STATIC_CACHE = [
     './js/linejudge.js',
     './js/sketch.js',
     './js/features.js',
+    './js/warmup.js',
     './js/bindings.js'
 ];
 

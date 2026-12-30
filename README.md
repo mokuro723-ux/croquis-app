@@ -21,6 +21,7 @@ js/
   linejudge.js      線の採点エンジン
   sketch.js         描画モード（模写・記憶練習）。分割しない方針。先頭に目次コメント
   features.js       巡回シャッフル・ズーム&パン・クラスモード
+  warmup.js         観察ウォームアップ（内蔵図版、描画、見比べ、PNG保存）
   bindings.js       ボタン配線表（「このボタン何やってる?」はまずここ）
 sw.js               Service Worker（オフライン用キャッシュ管理）
 manifest.json       PWA情報（アプリ名・アイコン・起動URL）
@@ -30,7 +31,7 @@ tests/              特性テスト・チェックスクリプト置き場（配
 docs/archive/       完了済み文書の保管
 ```
 
-> 読み込み順は `index.html` 内で **app-core → app-state → app-images → app-manage → app-timer → stats → linejudge → sketch → features → bindings** の順。
+> 読み込み順は `index.html` 内で **app-core → app-state → app-images → app-manage → app-timer → stats → linejudge → sketch → features → warmup → bindings** の順。
 > この順番を変えないでください。
 
 ---
@@ -65,6 +66,14 @@ PWAはキャッシュが強力なため、順に試してください：
 2. 通信できる状態で開き、更新準備の通知を確認する
 3. 描画をPNG保存し、同じアプリのタブとホーム画面版をすべて閉じてから開き直す
 4. サイトデータを削除すると、お気に入りや設定も消えるため、更新目的では削除しない
+
+## v83 観察ウォームアップ
+
+初期画面の「観察ウォームアップ」、または通常画面・描画画面の「練習」から開けます。使い方と研究資料は[観察ウォームアップの実践メモ](docs/観察ウォームアップ.md)にまとめました。
+
+通常のタイマーと描画面から独立しています。通常タイマーは閉じると元の残り時間から再開します。内蔵図版は `js/warmup.js` の `motifs` にある400角の座標で管理します。画像や練習の線は保存領域に書き込みません。コース、単発の種類、紙モード、次のお手本を設定に記録します。
+
+専用テストは `python -B -X utf8 tests/warmup.py`。既存テストと同じく、一時プロファイルのEdgeとループバック限定のサーバーを使います。
 
 ## v82 の確認と配信
 
