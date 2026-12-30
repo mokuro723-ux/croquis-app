@@ -1168,6 +1168,23 @@ select { outline: none; text-align: center; font-weight: bold; appearance: none;
 #wu-list li::before { counter-increment: step; content: counter(step, decimal-leading-zero); font: bold .8rem monospace; color: var(--accent); }
 #wu-list strong { color: #fff; font-size: .9rem; flex-shrink: 0; }
 #wu-single { appearance: auto; width: 100%; }
+#wu-duration { appearance: auto; flex: 1; }
+@media(max-width:430px) {
+    #warmup #wu-plans button { padding-inline: 2px; font-size: clamp(.7rem,3.2vw,.84rem); }
+    #warmup #wu-title { font-size: .9rem; }
+    #warmup #wu-clock { font-size: 1.1rem; white-space: nowrap; }
+}
+#wu-menu { gap: 9px; }
+#wu-menu input { accent-color: var(--accent); }
+#wu-record { display: flex; justify-content: center; align-items: center; gap: 12px; font-size: .85rem; color: var(--accent); }
+#warmup #wu-reveal { min-height: 34px; padding: 4px 14px; }
+#warmup.paused #wu-instruction { color: var(--hm-color); }
+#warmup #wu-start { position: sticky; bottom: 0; }
+#wu-stage.solo > div { width: min(100cqh,100cqw); }
+#wu-stage.vase #wu-guide { opacity: 1; }
+#wu-stage.hand.paper { display: none; }
+#warmup.running:has(.hand.paper) #wu-session { justify-content: center; }
+#warmup.running:has(.hand.paper) #wu-instruction { max-width: 30em; margin: 1em auto; font-size: 1.1rem; }
 #warmup #wu-start { font-size: 1rem; min-height: 48px; }
 #warmup.running {
     display: flex; flex-direction: column; width: 100vw; height: var(--app-height); max-height: var(--app-height);

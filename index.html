@@ -714,22 +714,34 @@
             <button id="wu-close" aria-label="ウォームアップを閉じる">×</button>
         </header>
         <section id="wu-menu">
-            <p>同じモチーフを、見るところを変えて描きます。</p>
+            <p>速さは気にせず、目で追った分だけ描きましょう。</p>
             <div id="wu-motifs" role="group" aria-label="お手本を選ぶ"></div>
-            <div id="wu-plans" role="group" aria-label="練習時間">
-                <button data-plan="basic">3分・基本</button>
-                <button data-plan="full">5分・じっくり</button>
-                <button data-plan="one">1分・単発</button>
+            <div id="wu-plans" role="group" aria-label="練習メニュー">
+                <button data-plan="basic">基本 3課題</button>
+                <button data-plan="full">総合 5課題</button>
+                <button data-plan="observe">輪郭と対称</button>
+                <button data-plan="one">単発</button>
             </div>
             <select id="wu-single" aria-label="単発の練習を選ぶ" hidden></select>
             <ol id="wu-list"></ol>
-            <p>1課題は描画50秒＋見比べ10秒。自動で次へ進みます。</p>
+            <label>1課題の時間
+                <select id="wu-duration">
+                    <option value="0">制限なし</option>
+                    <option value="120">2分</option>
+                    <option value="300">5分</option>
+                    <option value="600">10分</option>
+                    <option value="50">50秒（短時間）</option>
+                </select>
+            </label>
+            <label id="wu-auto-label" hidden><input type="checkbox" id="wu-auto"> 見比べ10秒後に自動で次へ</label>
+            <p id="wu-pace"></p>
             <label><input type="checkbox" id="wu-paper"> 紙に描く（お手本を大きく表示）</label>
             <button id="wu-start" class="accent">3分で始める</button>
         </section>
         <section id="wu-session" hidden>
             <progress id="wu-progress" max="60" value="0" aria-label="この課題の経過時間"></progress>
             <p id="wu-instruction" aria-live="polite"></p>
+            <div id="wu-record" hidden><span id="wu-count" role="status"></span><button id="wu-reveal">線を表示</button></div>
             <div id="wu-stage">
                 <div><canvas id="wu-ref" width="1000" height="1000" role="img"></canvas></div>
                 <div id="wu-pad">
@@ -740,6 +752,7 @@
             </div>
             <footer>
                 <button id="wu-pause">一時停止</button>
+                <button id="wu-extend" hidden>＋1分</button>
                 <button id="wu-undo" title="元に戻す (Ctrl+Z)">取消</button>
                 <button id="wu-compare" aria-pressed="false">重ねる</button>
                 <button id="wu-next" class="accent">見比べる</button>
