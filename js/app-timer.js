@@ -2,16 +2,19 @@
 
         let audioPrewarmed = false;
 
-        function startTimer() {
+        // 時間設定をキャンセルしたときは、秒未満の残り時間も復元する。
+        function startTimer(durationMs = remaining * 1000) {
             isRunning = true;
+            ui.playBtn.title = '一時停止';
             ui.playBtn.innerHTML = iconPauseSVG;
             ui.playBtn.classList.toggle('accent', false);
-            expectedEndTime = Date.now() + (remaining * 1000);
+            expectedEndTime = Date.now() + durationMs;
             if (breakReminderEnabled && sessionStartTime === 0) sessionStartTime = Date.now();
             clearTimeout(timerTickId);    timerTickId    = null;
             cancelAnimationFrame(animationFrameId); animationFrameId = null;
-            timerTickLoop();
-            if (!document.hidden) animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
+            pendingTimerStart = imageLoading;
+            if (!pendingTimerStart) timerTickLoop();
+            if (!pendingTimerStart && !document.hidden) animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
             updateMediaSession();
             if (isPiP) {
                 if (pipVideo && pipVideo.paused) pipVideo.play().catch(function(){ /* 自動再生やPiPの制限で失敗しても無害なため無視 */ });
@@ -31,7 +34,8 @@
         }
 
         function stopTimer() {
-            isRunning = false;
+            isRunning = false; pendingTimerStart = false;
+            ui.playBtn.title = '再生';
             ui.playBtn.innerHTML = iconPlaySVG;
             ui.playBtn.classList.toggle('accent', true);
             clearTimeout(timerTickId);    timerTickId    = null;
@@ -93,7 +97,7 @@
 
         window.addEventListener('beforeunload', function() {
             flushUiSettings(); // beforeunload: 即時保存
-            flushSkipList(); // beforeunload: 即時保存
+            if (skipDirty) flushSkipList(); // 別タブや設定取込の内容を不用意に上書きしない
             clearTimeout(timerTickId); timerTickId = null;
             cancelAnimationFrame(animationFrameId); animationFrameId = null;
             clearPreloadUrl();
@@ -110,12 +114,14 @@
             cancelAnimationFrame(animationFrameId); animationFrameId = null;
             setTimerUrgency(99); // リセット時は色を通常へ戻す
             remaining = hmActive ? hmPhases[hmPhase].s : timerSeconds;
+            // 再生中も次の秒に切り替わるまで古い数字を残さない。
+            updateTimerText(remaining);
             if (isRunning) {
+                pendingTimerStart = imageLoading; if (pendingTimerStart) return;
                 expectedEndTime = Date.now() + (remaining * 1000);
                 timerTickLoop();
                 if (!document.hidden) animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
             } else {
-                updateTimerText(remaining);
                 // 差分があるときのみ DOM 更新（プログレスバーの不要な再描画を防ぐ）
                 if (lastProgressWidth !== '100%') {
                     ui.prog.style.width = '100%';
@@ -141,6 +147,7 @@
             const s   = sec % 60;
             const txt = (m < 10 ? '0' + m : m) + ':' + (s < 10 ? '0' + s : s);
             if (txt !== lastTimerText) { ui.timer.textContent = txt; lastTimerText = txt; }
+            ui.timer.classList.toggle('long-time', m >= 100);
         }
 
         // 残り時間に応じてタイマー文字の色を段階強調：>10s=通常 / 6〜10s=警告(黄) / 1〜5s=緊急(赤＋鼓動)
@@ -574,7 +581,7 @@
                 else if (which === 'prev') {
                     prevLongPressHandled = true;
                     if (images.length === 0 || isFavMode) return;
-                    const fname = images[currentIndex] && images[currentIndex].name;
+                    const fname = matchImageKey(skipNameSet,images[currentIndex]);
                     if (!fname || !skipNameSet.has(fname)) return;
                     skipList = skipList.filter(function(n){ return n !== fname; });
                     rebuildSkipNameSet();

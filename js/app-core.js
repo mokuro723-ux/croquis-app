@@ -1,28 +1,61 @@
         if ('serviceWorker' in navigator) {
-            // 「初回インストール」か「本当の更新」かの判定は、登録を始める“この瞬間”に
-            // 既にSWに制御されていたかどうかで決める。
-            // ※activated になった時点で controller を見ると、初回でも clients.claim() の
-            //   せいで controller が入っており、更新していないのに更新トーストが出る。
             const hadController = !!navigator.serviceWorker.controller;
             navigator.serviceWorker.register('./sw.js').then(function(registration) {
+                function notifyUpdate() {
+                    if (hadController && window.showToast)
+                        window.showToast('更新の準備ができました。作品を保存し、全てのタブを閉じて開き直すと反映されます',6500);
+                }
+                if (registration.waiting) notifyUpdate();
                 registration.addEventListener('updatefound', function() {
                     const worker = registration.installing;
                     if (!worker) return;
                     worker.addEventListener('statechange', function() {
-                        if (worker.state === 'activated' && hadController) {
-                            if (typeof window.showToast === 'function') window.showToast('アプリが新しいバージョンに更新されました', 3200);
-                        }
+                        if (worker.state === 'installed') notifyUpdate();
                     });
                 });
-            }).catch(() => {}); // SWが無くても本体は動く
+            }).catch(err => console.warn('オフライン登録に失敗しました',err));
+        }
+
+        // 外部素材はHTTPSを優先。URLに埋め込まれた認証情報は受け付けない。
+        function referenceUrl(value) {
+            try {
+                const u = new URL(value);
+                if (!['https:','http:'].includes(u.protocol) || u.username || u.password) return '';
+                if (u.protocol === 'http:' && !['localhost','127.0.0.1','[::1]'].includes(u.hostname)) u.protocol = 'https:';
+                return u.href;
+            } catch (_) { return ''; }
+        }
+        function checkRemoteImage(img, url) {
+            const done = img.onload, fail = img.onerror;
+            const finish = callback => {
+                clearTimeout(id);
+                img.onload = img.onerror = null;
+                callback();
+            };
+            const id = setTimeout(() => { finish(fail); img.removeAttribute('src'); },20000);
+            img.onload = () => finish(done);
+            img.onerror = () => finish(fail);
+            img.src = url;
+        }
+        async function fetchWithLimit(url) {
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 15000);
+            try {
+                const response = await fetch(url, { signal:controller.signal, referrerPolicy:'no-referrer' });
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                const body = await response.blob();
+                return new Response(body);
+            } finally { clearTimeout(timeout); }
         }
 
         // ── 保存名の一覧表（localStorageキーはここで一元管理） ──────
         const CROQUIS_KEYS = {
+            PEN_ONLY: 'croquis_pen_only_v1',
             SETTINGS:    'croquis_ui_settings_v1',
             STATS:       'croquis_stats_v1',
             TAGS:        'croquis_tags_v1',
             CLASS:       'croquis_class_v1',
+            WARMUP:      'croquis_warmup_v1',
             SKIPS:       'croquis_skips_v1',
             SKETCH_SIDE: 'croquis_sketch_side_v1',
             SKETCH_GRID: 'croquis_sketch_grid_v1',
@@ -34,6 +67,7 @@
             SKETCH_LASSOPREV: 'croquis_sketch_lassoprev_v1',
             SKETCH_MEMSEC: 'croquis_sketch_memsec_v1',       // 記憶/タイマーの秒数
             SKETCH_SIZE: 'croquis_sketch_size_v1',           // ペンの太さ
+            SKETCH_ERASER_SIZE: 'croquis_sketch_eraser_size_v1', // 消しゴムの太さ
             SKETCH_COLOR: 'croquis_sketch_color_v1',         // ペンの色（"色|不透明度"）
             SKETCH_COLOR2: 'croquis_sketch_color2_v1',       // サブ色（Xキーでメインと入替。クリスタの2色切替と同じ）
             SKETCH_BRUSH: 'croquis_sketch_brush_v1',         // 描き味（pen=ペン / pencil=鉛筆 / ball=ボールペン / marker=マーカー）
@@ -98,8 +132,8 @@
                     this.setRaw(key, JSON.stringify(value), label);
                 },
                 remove: function(key) {
-                    try { localStorage.removeItem(key); }
-                    catch(e) { console.warn('croquis: 削除に失敗 (' + key + ')', e); }
+                    try { localStorage.removeItem(key); return true; }
+                    catch(e) { console.warn('croquis: 削除に失敗 (' + key + ')', e); return false; }
                 }
             };
         })();

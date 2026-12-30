@@ -47,7 +47,7 @@
         let skMemFade = window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_MEMFADE) !== '0'; // 記憶モードで隠す瞬間に下描き化（既定ON）
         let skCmpOn = window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_CMP) !== '0';       // 制限時間タイマーで見比べ時間を入れる（既定ON）
         let skUndoStack = [], skRedoStack = [], skRedoBackup = [];
-        let skCurSnap = null, skRestoreGen = 0;                      // 現在の確定キャンバス(dataURL)と復元の世代番号（undoの基準・連打対策）
+        let skCurSnap = null; // 確定済みの描画をタイル単位で保持
         let skMemTimer = null, skState = 'free';
         let skImgOpacity = 0.5, skWasRunning = false;
         let skFreeOpacity = 1;          // 自由描き(free)状態でのお手本の濃さ（上バーの目ボタンで調整・毎回1で開始）
@@ -66,7 +66,7 @@
         let fmTracePath = null; // お手本のフィット後の点列（trace系お題のみ。採点対象）
         let skTraceRec = null;  // なぞり中の描点を記録する配列（お題モード中のみ生きる）
         let skLastTrace = null; // 直近に描き終えた1本のなぞり軌跡（採点対象）
-        let skFormenBackup = null, skFormenBackupW = 0, skFormenBackupH = 0, skFormenBackupLeft = 0;
+        let skFormenBackup = null;
         let skTimerOn = false, skSessionTimer = null; // 描画モード内の時間制限タイマー
         let skRefOverride = false, skRefObjUrl = null; // 参考画像の手動指定（URL/貼り付け/D&D）
         let skGrid = parseInt(window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_GRID), 10) || 0; // 比率グリッドの分割数（0=オフ）
@@ -79,7 +79,7 @@
         // 描き味（クロッキー向けの筆感）。あくまで“っぽい”近似：ペン=くっきり／鉛筆=芯＋粒感／ボールペン=細め・速いと痩せる／マーカー=太く半透明・角ばった端。
         let skBrush = window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_BRUSH) || 'pen';
         const SK_BRUSH = {
-            pen:    { cap: 'round',  wMul: 1,    aScale: 1 },              // ペン：現状のまま（不透明・くっきり）
+            pen:    { cap: 'round',  wMul: 1,    aScale: 1 },              // ペン：筆圧で入り・抜きを表現
             pencil: { cap: 'round',  wMul: 0.9,  aScale: 0.8, grain: true }, // 鉛筆：芯線＋粒状スタンプで描く（下の skPencilLine 参照）
             ball:   { cap: 'round',  wMul: 0.85, aScale: 1, speedW: true }, // ボールペン：細めで均一。速く引くと少し痩せる（skStrokeMove参照）
             marker: { cap: 'square', wMul: 1.7,  aScale: 0.45 }            // マーカー：太く半透明・角ばった端（重ねると濃くなる）
@@ -114,31 +114,77 @@
             }
             skPencilTip = cv; skPencilTipColor = color; return cv;
         }
-        // 2点間を鉛筆スタンプで埋める（通常の stroke() の代わり）。w は線幅相当。
-        function skPencilLine(c, x0, y0, x1, y1, w){
+        // 一筆ごとに次の粒までの距離を持ち越す。入力の頻度や停止時間で濃さを変えない。
+        let skNextGrain = 0, skPressure = 0.5, skLastWidth = 0, skMidWidth = 0, skPencilBase = 1;
+        function skPencilLine(c, x0, y0, x1, y1, w0, w1){
             const tip = skPencilTipImg(skColor);
-            const prevA = c.globalAlpha;
-            // 芯：細い連続線を先に敷く（硬い鉛筆の「芯が乗った」感触。粒だけだとボケて頼りない線になる）
-            c.save();
-            c.globalAlpha = prevA * 0.45;
-            c.strokeStyle = skColor;
-            c.lineCap = 'round';
-            c.lineWidth = Math.max(1, w * 0.55);
-            c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
-            c.restore();
-            const step = Math.max(1.5, w * 0.25); // 実物の間隔5%より粗いが見た目の差は出ない範囲で軽量化
-            const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step));
-            for (let i = 0; i <= n; i++) {
-                const t = i / n;
-                const d = w * 1.25 * (0.9 + Math.random() * 0.2);           // スタンプ径（芯線に沿わせるため揺れは控えめに）
-                const x = x0 + (x1 - x0) * t + (Math.random() - 0.5) * w * 0.12; // わずかな位置ゆらぎ
-                const y = y0 + (y1 - y0) * t + (Math.random() - 0.5) * w * 0.12;
-                c.globalAlpha = prevA * (0.55 + Math.random() * 0.3);       // 塗料量60%相当（重ねると濃くなる）
-                c.save(); c.translate(x, y); c.rotate(Math.random() * Math.PI * 2); // 回転で同一スタンプの縞模様を防ぐ
-                c.drawImage(tip, -d / 2, -d / 2, d, d);
+            const len = Math.hypot(x1 - x0, y1 - y0);
+            while (skNextGrain <= len) {
+                const t = len ? skNextGrain / len : 0;
+                const w = w0 + (w1 - w0) * t;
+                const d = Math.max(1.5, w * (1.16 + Math.random() * 0.18));
+                const x = x0 + (x1 - x0) * t + (Math.random() - 0.5) * w * 0.1;
+                const y = y0 + (y1 - y0) * t + (Math.random() - 0.5) * w * 0.1;
+                c.save();
+                // 筆圧が弱いと紙目が多く残り、強いと黒鉛がしっかり乗る。
+                c.globalAlpha *= Math.min(1, 0.1 + 0.56 * w / skPencilBase);
+                if (w < 2) {
+                    // ごく細い線は粒の画像を縮小すると芯まで消える。小さな丸で芯を直接描く。
+                    c.fillStyle = skColor;
+                    c.beginPath();
+                    c.arc(x, y, Math.max(0.55, d * 0.35), 0, Math.PI * 2);
+                    c.fill();
+                } else {
+                    c.translate(x, y);
+                    c.rotate(Math.random() * Math.PI * 2);
+                    c.drawImage(tip, -d / 2, -d / 2, d, d);
+                }
                 c.restore();
+                skNextGrain += Math.max(0.55, w * 0.21);
             }
-            c.globalAlpha = prevA;
+            skNextGrain -= len;
+        }
+
+        // 筆圧のあるペンは線幅の異なる両端を面でつなぐ。丸い端で曲がり角の隙間を防ぐ。
+        function skTaper(c, x0, y0, x1, y1, w0, w1){
+            const a = Math.atan2(y1 - y0, x1 - x0);
+            c.beginPath();
+            c.arc(x0, y0, w0 / 2, a + Math.PI / 2, a + 1.5 * Math.PI);
+            c.arc(x1, y1, w1 / 2, a - Math.PI / 2, a + Math.PI / 2);
+            c.closePath();
+            c.fillStyle = skColor;
+            c.fill();
+        }
+
+        // 座標と太さを同じ二次曲線で補間。直線は分割せず、曲がりが大きい区間だけ細かくする。
+        function skBrushCurve(c, endX, endY, endW){
+            const x0 = skPrevMidX, y0 = skPrevMidY;
+            const pencil = !skEraser && skBrushCfg().grain;
+            if (!pencil && (skEraser || skBrush !== 'pen' || (skMidWidth === endW && endW === skLastWidth))) {
+                c.lineWidth = endW;
+                c.beginPath();
+                c.moveTo(x0, y0);
+                c.quadraticCurveTo(skLastX, skLastY, endX, endY);
+                c.stroke();
+                return;
+            }
+            const bend = Math.hypot(x0 - 2 * skLastX + endX, y0 - 2 * skLastY + endY);
+            const steps = Math.min(32, Math.max(1, Math.ceil(Math.sqrt(bend))));
+            let x = x0, y = y0, w = skMidWidth;
+            for (let i = 1; i <= steps; i++) {
+                const t = i / steps, u = 1 - t;
+                const nx = u*u*x0 + 2*u*t*skLastX + t*t*endX;
+                const ny = u*u*y0 + 2*u*t*skLastY + t*t*endY;
+                const nw = u*u*skMidWidth + 2*u*t*skLastWidth + t*t*endW;
+                if (pencil) skPencilLine(c, x, y, nx, ny, w, nw);
+                else skTaper(c, x, y, nx, ny, w, nw);
+                x = nx; y = ny; w = nw;
+            }
+        }
+
+        function skWidthFactor(pressure){
+            // 中筆圧は指定サイズのまま。軽い入り・抜きでより細い線を引ける。
+            return pressure < 0.5 ? 0.2 + pressure * 1.6 : 0.4 + pressure * 1.2;
         }
         let skLassoFillPreview = window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_LASSOPREV) === '1'; // 投げ縄の塗り予測（シルエット）表示。既定OFF（なぞり線は常時）
         let skOpenTime = 0, skSketchCount = 0, skDrew = false; // 統計用：滞在時間と「描いた枚数」
@@ -156,7 +202,14 @@
         const skGridSvg = document.getElementById('sketch-grid');
         const skGuideSvg = document.getElementById('sketch-guide');
 
-        function skShowMsg(t){ if (!t) { skMsgEl.style.display = 'none'; return; } skMsgEl.textContent = t; skMsgEl.style.display = 'block'; }
+        let skIntroTimer;
+        function skShowMsg(t){
+            clearTimeout(skIntroTimer);
+            skIntroTimer = null;
+            if (!t) { skMsgEl.style.display = 'none'; return; }
+            skMsgEl.textContent = t;
+            skMsgEl.style.display = 'block';
+        }
         // ボタンの「点灯（accent）」表示を on/off。存在しないidでも無害（描画モードのトグル全般で共用）。
         function skAccent(id, on){ const b = document.getElementById(id); if (b) b.classList.toggle('accent', on); }
 
@@ -184,16 +237,16 @@
                 skOverlay.classList.toggle('tools-hidden', window.CroquisStore.getRaw(window.CROQUIS_KEYS.SKETCH_TOOLSHIDE) === '1'); // ツールの畳み状態を記憶から復元
                 skApplyHand();                                          // 利き手（浮きボタンの左右位置）
                 skUpdateRecentColor();                                  // 直近の色スウォッチ
-                skApplyLayout(false);
                 skSyncImage();
-                skResize(true);
+                skApplyLayout(skCW > 0 && skCH > 0);
                 skSetState('free');
                 skStartBreakWatch();                                     // 描画モード内でも目の休憩を見張る
                 skShowMsg(!hasImg
-                    ? '画像が無くても描けます。「お題」や「参考画像」をどうぞ'
-                    : (skSide ? '左の画像を見ながら右に描けます（模写）' : 'そのまま上から描けます／2本指ピンチ・ホイールでお手本を拡大'));
-                setTimeout(function(){ skShowMsg(''); }, 4200);
+                    ? '白紙に描くか、フォルダから画像を選べます'
+                    : (skSide ? '左がお手本、右が描画スペースです' : '画像に直接描けます。ピンチ・ホイールで拡大'));
+                skIntroTimer = setTimeout(function(){ skShowMsg(''); }, 4200);
             } else {
+                if (skDrawing) skEndStroke();
                 skStopBreakWatch();
                 skStopTimer();
                 skCancelMemory();
@@ -225,7 +278,7 @@
             if (typeof window.croquisBreakInfo !== 'function') return;
             const info = window.croquisBreakInfo();
             if (!info.enabled) { skBreakStart = Date.now(); return; } // OFFの間は経過をリセットし続ける
-            if (skDrawing || skMemTimer || skBreakOverlayActive()) return; // 描いてる最中・記憶カウント中・休憩中は割り込まない
+            if (skDrawing || skMemTimer || skBreakOverlayActive() || document.getElementById('warmup').open) return;
             if (Date.now() - skBreakStart < info.intervalMin * 60 * 1000) return;
             // 目の休憩を発動。描画タイマーが動いていたら止め、休憩明けに仕切り直す。
             if (skTimerOn) { skClearSessionTimer(); skCountdown.style.display = 'none'; }
@@ -251,6 +304,10 @@
                     ? '<svg viewBox="0 0 24 24" class="svg-icon"><path d="M5 3h12v12H5z" opacity=".45"/><path d="M8 8h12v12H8z"/></svg>'
                     : '<svg viewBox="0 0 24 24" class="svg-icon"><path d="M3 4h8v16H3zM13 4h8v16h-8z"/></svg>';
                 b.title = skSide ? '重ねる（画像の上に直接描く）' : '並べる（左に画像・右に描画）';
+                const caption = document.createElement('span');
+                caption.className = 'sk-caption';
+                caption.textContent = skSide ? '重ねる' : '並べる';
+                b.appendChild(caption);
             }
             skUpdateImgPos();
             skResize(!preserve);
@@ -458,6 +515,7 @@
             skSyncViewBtns();
         }
         window.skToggleTools = function(){
+            skCloseMenus();
             const hidden = skOverlay.classList.toggle('tools-hidden');
             window.CroquisStore.setRaw(window.CROQUIS_KEYS.SKETCH_TOOLSHIDE, hidden ? '1' : '0', 'ツールの畳み状態'); // 次回も同じ状態で開く
             skAutoHid = false; skClearAutoRestore(); // 手動操作したら自動復帰の対象から外す
@@ -585,6 +643,12 @@
             skFlash('色を入替：今の色 ' + skColor + '（もう一度で ' + skColor2 + ' に戻る）', 1500);
         }
 
+        window.skImageFailed = function(){
+            if (!skOpen) return;
+            skStopTimer();
+            skFlash('画像を読み込めませんでした。直前の線は「元に戻す」で復元できます',4500);
+        };
+        window.skRefreshImage = function(){ if (skOpen && !skRefOverride) skSyncImage(); };
         function skSyncImage(){
             if (skRefOverride) { skApplyImgFilters(); return; } // 参考画像を手動指定中はプール画像で上書きしない
             const co = ui.img.getAttribute('crossorigin');
@@ -673,9 +737,9 @@
                         skCtx.drawImage(tmp, 0, 0, prevCW, prevCH);
                     }
                 } else {
-                    // 画像が無い場合（ウォームアップ/自由描き）：拡大縮小せず画面上の同じ位置に戻す
-                    const dx = prevLeft - newLeft;
-                    skCtx.drawImage(tmp, dx, 0, prevCW, prevCH);
+                    // 用紙を狭めるときも端の線が消えないよう等比で収める。
+                    const scale = Math.min(1,newCW/prevCW,newCH/prevCH);
+                    skCtx.drawImage(tmp,0,0,prevCW*scale,prevCH*scale);
                 }
             }
             skDrawConv = skSide ? skConverge : 0; // 今の線が対応する寄せ量を記録
@@ -745,8 +809,9 @@
             skSetState('memorize');
             skShowMsg(isTraining ? 'トレーニング：左の画像を見ながら、右にアタリを取ろう…' : 'よく見て覚えてください…');
             skCountdown.style.display = 'block'; skCountdown.textContent = sec;
+            const end = Date.now() + sec*1000;
             skMemTimer = setInterval(function(){
-                sec--;
+                sec = Math.ceil((end-Date.now())/1000);
                 if (sec <= 0) {
                     skCancelMemory();
                     // タイマー終了ちょうどに線を引いている最中なら、そのストロークが終わるまで
@@ -803,6 +868,8 @@
         };
         window.skSetImgOpacity = function(v){ skImgOpacity = Math.max(0.1, Math.min(1, v / 100)); if (skState === 'reveal') skImg.style.opacity = String(skImgOpacity); };
         window.skNextImage = function(fromTimer){
+            if (!images.length) { skFlash('次の画像がありません。描いた線は残しています',2000); return; }
+            if (skDrawing) skEndStroke();
             skCommitSketchCount(); // 今の絵を描き終えた＝1枚としてカウント
             skCancelMemory();
             if (skFormenOn) skSetFormen(false);
@@ -815,6 +882,7 @@
             if (skTimerOn && !fromTimer) skRunTimer(); // 手動で「次」→ 制限時間を仕切り直し
         };
         window.skPrevImage = function(){
+            if (skDrawing) skEndStroke();
             if (typeof prevImage !== 'function') return;
             // 履歴の先頭なら戻れない。ここでキャンバスを消さないよう先に弾く
             if (typeof historyPos !== 'undefined' && historyPos <= 0) { skFlash('これより前の絵はありません', 1600); return; }
@@ -830,52 +898,139 @@
             if (skTimerOn) skRunTimer(); // 手動操作なので制限時間を仕切り直し
         };
 
-        /* ── 取り消し / やり直し ──
-           現在の確定キャンバスを skCurSnap(dataURL) に“同期で”常に保持し、それを基準に undo/redo する。
-           ・描き出し時に toDataURL しない＝描き始めが軽い
-           ・undo は再読み取りせず skCurSnap を使う＝連打しても履歴が壊れない（空フレーム混入を防止） */
+        // 変更された領域だけを複製する。過去のタイルは読み取り専用で共有する。
         const SK_HIST_MAX = 25;
-        function skSnap(){ try { return skCanvas.toDataURL(); } catch(_) { return null; } }
-        function skCommitSnap(){ skCurSnap = skSnap(); } // 確定状態を記録（描き終わり・消去・薄く・リサイズ後などに呼ぶ）
-        function skRestore(data){
-            const gen = ++skRestoreGen; // 連打時に古い非同期描画を捨てるための世代番号
-            skCtx.clearRect(0, 0, skCW, skCH);
+        const SK_TILE = 256;
+        let skDirty = null;
+        function skMarkPoint(p, size = Number(document.getElementById('sketch-size').value)) {
+            const radius = 6 + 3 * size;
+            if (!skDirty) skDirty = {x:p.x-radius,y:p.y-radius,r:p.x+radius,b:p.y+radius};
+            else {
+                skDirty.x = Math.min(skDirty.x,p.x-radius);
+                skDirty.y = Math.min(skDirty.y,p.y-radius);
+                skDirty.r = Math.max(skDirty.r,p.x+radius);
+                skDirty.b = Math.max(skDirty.b,p.y+radius);
+            }
+        }
+        function skCommitSnap(partial = false) {
+            const w = skCanvas.width, h = skCanvas.height;
+            const prior = skCurSnap;
+            const reuse = partial && skDirty && prior && prior.w === w && prior.h === h;
+            const scale = skCtx.getTransform().a;
+            const tiles = [];
+            for (let y=0; y<h; y+=SK_TILE) {
+                for (let x=0; x<w; x+=SK_TILE) {
+                    if (reuse && (x+SK_TILE < skDirty.x*scale || y+SK_TILE < skDirty.y*scale ||
+                        x > skDirty.r*scale || y > skDirty.b*scale)) {
+                        tiles.push(prior.tiles[tiles.length]);
+                        continue;
+                    }
+                    const tile = document.createElement('canvas');
+                    tile.width = Math.min(SK_TILE,w-x);
+                    tile.height = Math.min(SK_TILE,h-y);
+                    const ctx = tile.getContext('2d');
+                    if (!ctx) {
+                        skCurSnap = null;
+                        skFlash('履歴用メモリが不足しています。作品を保存してください',4000);
+                        return;
+                    }
+                    ctx.drawImage(skCanvas,x,y,tile.width,tile.height,0,0,tile.width,tile.height);
+                    tiles.push(tile);
+                }
+            }
+            skCurSnap = {w,h,tiles,drew:skDrew};
+            skSyncHistoryButtons();
+            // スマホで大きな全面変更が続いても、共有分を重複計上せず古い履歴から解放。
+            const seen = new Set(tiles);
+            for (let i=skUndoStack.length-1; i>=0; i--) {
+                for (const tile of skUndoStack[i].tiles) seen.add(tile);
+                if (seen.size > 320 && i < skUndoStack.length-1) {
+                    skUndoStack.splice(0,i+1);
+                    break;
+                }
+            }
+        }
+        function skRestore(data) {
             if (!data) return;
-            const im = new Image();
-            im.onload = function(){
-                if (gen !== skRestoreGen) return; // 最新の復元だけ反映（チラつき・順序乱れ防止）
-                skCtx.clearRect(0, 0, skCW, skCH);
-                skCtx.drawImage(im, 0, 0, skCW, skCH);
-            };
-            im.src = data;
+            skCtx.save();
+            skCtx.resetTransform();
+            skCtx.globalAlpha = 1;
+            skCtx.globalCompositeOperation = 'source-over';
+            skCtx.clearRect(0,0,skCanvas.width,skCanvas.height);
+            const sx = skCanvas.width/data.w, sy = skCanvas.height/data.h;
+            let i = 0;
+            for (let y=0; y<data.h; y+=SK_TILE) {
+                for (let x=0; x<data.w; x+=SK_TILE) {
+                    const tile = data.tiles[i++];
+                    const left = Math.round(x*sx), top = Math.round(y*sy);
+                    skCtx.drawImage(tile,left,top,Math.round((x+tile.width)*sx)-left,Math.round((y+tile.height)*sy)-top);
+                }
+            }
+            skCtx.restore();
+            skDrew = data.drew;
         }
         function skPushUndo(){ // 直前の確定状態を undo に積む（描き出し直前に呼ぶ）
             if (skCurSnap === null) return;
             skUndoStack.push(skCurSnap);
             if (skUndoStack.length > SK_HIST_MAX) skUndoStack.shift();
         }
+        function skSyncHistoryButtons(){
+            for (const id of ['je-skundo','sk-quick-undo']) document.getElementById(id).disabled = !skUndoStack.length;
+            for (const id of ['je-skredo','sk-quick-redo']) document.getElementById(id).disabled = !skRedoStack.length;
+        }
         window.skUndo = function(){
+            if (skDrawing) skEndStroke();
             if (!skUndoStack.length) return;
             if (skCurSnap !== null) { skRedoStack.push(skCurSnap); if (skRedoStack.length > SK_HIST_MAX) skRedoStack.shift(); }
             skCurSnap = skUndoStack.pop();
+            skSyncHistoryButtons();
             skRestore(skCurSnap);
+            skLastTrace = null;
         };
         window.skRedo = function(){
+            if (skDrawing) skEndStroke();
             if (!skRedoStack.length) return;
             if (skCurSnap !== null) { skUndoStack.push(skCurSnap); if (skUndoStack.length > SK_HIST_MAX) skUndoStack.shift(); }
             skCurSnap = skRedoStack.pop();
+            skSyncHistoryButtons();
             skRestore(skCurSnap);
+            skLastTrace = null;
         };
-        function skClearSilent(){ skCtx.clearRect(0, 0, skCW, skCH); skLiveCtx.clearRect(0, 0, skCW, skCH); skUndoStack = []; skRedoStack = []; skDrew = false; skLastTrace = null; skTraceRec = null; skCommitSnap(); }
-        window.skClear = function(){ skPushUndo(); skRedoStack = []; skCtx.clearRect(0, 0, skCW, skCH); skDrew = false; skLastTrace = null; skTraceRec = null; skCommitSnap(); };
+        function skClearSilent(keep = true){
+            if (skDrawing) skEndStroke();
+            clearTimeout(skAutoAdvTimer);
+            if (!keep) skUndoStack = [];
+            else if (skCurSnap?.drew) skUndoStack = [skCurSnap];
+            skRedoStack = []; skRedoBackup = [];
+            skCtx.clearRect(0,0,skCW,skCH);
+            skLiveCtx.clearRect(0,0,skCW,skCH);
+            skDrew = false; skLastTrace = null; skTraceRec = null;
+            skCommitSnap();
+        }
+        window.skClear = function(){ if (skDrawing) skEndStroke(); skPushUndo(); skRedoStack = []; skCtx.clearRect(0, 0, skCW, skCH); skDrew = false; skLastTrace = null; skTraceRec = null; skCommitSnap(); };
         // 道具の切り替え（ペン / 消しゴム / 投げ縄塗り / 投げ縄塗り・薄）
+        // ペンと消しゴムの太さを別々に保持。初回だけ従来のペン設定を引き継ぐ。
+        let skPenSize, skEraserSize = CroquisStore.getRaw(CROQUIS_KEYS.SKETCH_ERASER_SIZE);
+        window.skSaveSize = function(){
+            const key = skEraser ? CROQUIS_KEYS.SKETCH_ERASER_SIZE : CROQUIS_KEYS.SKETCH_SIZE;
+            CroquisStore.setRaw(key, document.getElementById('sketch-size').value, '道具の太さ');
+        };
         function skSetTool(t){
+            const size = document.getElementById('sketch-size');
+            if (skEraser && t !== 'eraser') {
+                skEraserSize = size.value;
+                size.value = skPenSize;
+            } else if (!skEraser && t === 'eraser') {
+                skPenSize = size.value;
+                size.value = skEraserSize || skPenSize;
+            }
             skTool = t;
             skEraser = (t === 'eraser'); // 既存コードは skEraser を見るので連動
             const active = { eraser: 'sketch-eraser-btn', lasso: 'sketch-lasso-btn', lassoLight: 'sketch-lassolight-btn', eyedrop: 'sketch-eyedrop-btn' }[t];
             ['sketch-eraser-btn', 'sketch-lasso-btn', 'sketch-lassolight-btn', 'sketch-eyedrop-btn'].forEach(function(id){
                 skAccent(id, id === active);
             });
+            skUpdateBrushPreview();
         }
         /* ── スポイト：タップした位置の「画面上の見た目の色」を拾う ──
            紙色を土台に、お手本画像の画素 → 描いた線の画素の順で重ねて合成する。
@@ -943,6 +1098,7 @@
         function skNudgeSize(d){ // ペンの太さを増減（PCの [ ] キー用）
             const s = document.getElementById('sketch-size'); if (!s) return;
             s.value = Math.max(+s.min, Math.min(+s.max, (+s.value) + d));
+            skSaveSize();
             skUpdateBrushPreview();
             skFlash('太さ ' + s.value, 900);
         }
@@ -1007,7 +1163,18 @@
         }
         /* ── 上バーから開くメニュー（画像読み込み / 練習）。普段は隠す ── */
         const SK_POPS = [['sketch-images-pop', 'sketch-images-btn'], ['sketch-practice-pop', 'sketch-practice-tab'], ['sketch-refhide-pop', 'sketch-refhide-btn']];
+        SK_POPS.push(['sk-quick-pop', 'sk-quick-btn']);
+        window.skPrepareWarmup = function(){
+            skCloseMenus();
+            if (skMemTimer || skTimerOn || skDrawing) {
+                skFlash('描画やカウントが終わってから開いてください', 2500);
+                return false;
+            }
+            clearTimeout(skAutoAdvTimer);
+            return true;
+        };
         function skCloseMenus(){
+            document.querySelectorAll('.sk-quick-trigger').forEach(b => b.setAttribute('aria-expanded','false'));
             SK_POPS.forEach(function(pr){
                 const p = document.getElementById(pr[0]); if (p) p.classList.remove('open');
                 const b = document.getElementById(pr[1]); if (b) b.classList.remove('accent');
@@ -1016,6 +1183,7 @@
         function skAnyMenuOpen(){ return SK_POPS.some(function(pr){ const p = document.getElementById(pr[0]); return !!(p && p.classList.contains('open')); }); }
         // popId のメニューを開閉（他のメニューは閉じる）。btnId のボタンをアクセント表示にする。
         function skToggleMenu(popId, btnId){
+            if (skIntroTimer) skShowMsg('');
             const p = document.getElementById(popId); if (!p) return;
             const willOpen = !p.classList.contains('open');
             skCloseMenus();
@@ -1023,6 +1191,12 @@
         }
         window.skToggleImages   = function(){ skToggleMenu('sketch-images-pop', 'sketch-images-btn'); };
         window.skTogglePractice = function(){ skToggleMenu('sketch-practice-pop', 'sketch-practice-tab'); };
+        window.skToggleQuick = function(){
+            skToggleMenu('sk-quick-pop', 'sk-quick-btn');
+            const open = document.getElementById('sk-quick-pop').classList.contains('open');
+            document.querySelectorAll('.sk-quick-trigger').forEach(b => b.setAttribute('aria-expanded', String(open)));
+            if (open) skUpdateBrushPreview();
+        };
         // フォルダ/画像ファイルの読み込みは、通常画面の隠しinputを流用（描画モードからも使える）
         window.skLoadFolder = function(){ skCloseMenus(); const el = document.getElementById('folder-input'); if (el) el.click(); };
         window.skLoadFiles  = function(){ skCloseMenus(); const el = document.getElementById('file-input');   if (el) el.click(); };
@@ -1047,6 +1221,7 @@
         };
         /* ── 下のタブ切り替え（全パネル同じ高さ＝キャンバスは伸縮しないので描画は保持される） ── */
         window.skSetTab = function(name){
+            skCloseMenus();
             document.querySelectorAll('#sk-tabbar .sk-tab').forEach(function(t){ t.classList.toggle('active', t.getAttribute('data-tab') === name); });
             document.querySelectorAll('#sk-tabbody .sk-panel').forEach(function(p){ p.classList.toggle('active', p.getAttribute('data-tab') === name); });
             if (name === 'settings') { skSyncSettingsBtns(); skApplyPaper(); } // 設定タブは現在値を反映
@@ -1068,6 +1243,28 @@
             const szEl = document.getElementById('sketch-size');
             const sz = szEl ? (parseInt(szEl.value, 10) || 5) : 5;
             const d = Math.max(3, Math.min(24, sz));
+            // 通常バー・集中モード・キーボードからの変更を同じ表示に反映。
+            const name = ({eraser:'消しゴム', lasso:'投げ縄', lassoLight:'投げ縄・薄', eyedrop:'スポイト'})[skTool] || SK_BRUSH_NAMES[skBrush];
+            document.querySelectorAll('.sk-quick-trigger').forEach(btn => {
+                btn.querySelector('span').textContent = String(sz);
+                btn.querySelector('i').style.background = skEraser ? 'transparent' : skColor;
+                btn.setAttribute('aria-label', name + ' 太さ ' + sz + '・描画ツールを開閉');
+            });
+            document.getElementById('sk-quick-name').textContent = name;
+            document.getElementById('sk-quick-erase').textContent = skEraser ? 'ペンに戻す' : '消しゴム';
+            document.getElementById('sketch-eraser-btn').setAttribute('aria-pressed', String(skEraser));
+            document.getElementById('sk-quick-size').value = sz;
+            document.getElementById('sk-quick-width').textContent = sz;
+            document.getElementById('sk-quick-alpha').value = Math.round(skAlpha * 100);
+            document.getElementById('sk-quick-opacity').textContent = Math.round(skAlpha * 100) + '%';
+            document.getElementById('sk-quick-alpha').disabled = skEraser;
+            document.getElementById('sketch-alpha').disabled = skEraser;
+            document.querySelectorAll('#sk-quick-colors button').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(!skEraser && btn.dataset.color === skColor && Number(btn.dataset.alpha) === skAlpha));
+            });
+            document.querySelectorAll('#sk-quick-brushes button').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(skTool === 'pen' && skBrush === btn.dataset.brush));
+            });
             dot.style.width = d + 'px'; dot.style.height = d + 'px';
             dot.style.borderRadius = (skBrush === 'marker') ? '3px' : '50%'; // マーカーは角ばった見本
             dot.style.background = skColor; dot.style.opacity = String(skEffAlpha());
@@ -1117,11 +1314,11 @@
         };
 
         /* ── 描画本体（半透明ペンはライブレイヤーに描き、ストローク確定時に合成） ── */
-        function skPos(e){
+        function skPos(e, rect){
             // getBoundingClientRect はズーム後の矩形を返すので、画面距離をズーム率で割れば
             // キャンバス内の素の座標（0..skCW）に戻る。パンも rect 側に含まれるので追加補正は不要。
             // 並べる時は描画キャンバスは等倍（お手本だけ拡大する）ので 1 で割る。
-            const r = skCanvas.getBoundingClientRect();
+            const r = rect || skCanvas.getBoundingClientRect();
             const z = skSide ? 1 : skZoom;
             return { x: (e.clientX - r.left) / z, y: (e.clientY - r.top) / z };
         }
@@ -1160,10 +1357,16 @@
         }
         function skTargetCtx(){ return (skLiveActive ? skLiveCtx : skCtx); }
         function skBeginStroke(e){
+            if (skIntroTimer) skShowMsg('');
             if (skAnyMenuOpen()) { skCloseMenus(); return; } // メニューを開いている間の最初のタップは「閉じるだけ」（誤描き防止）
             if (skHandleEyedrop(e)) return; // スポイト（Alt+クリックは一時スポイト＝クリスタと同じ）
             skAutoHideBegin(); // 設定ONなら描き始めに下ツールを畳む（描点を取る前に寸法確定）
             skPushUndo(); skRedoBackup = skRedoStack; skRedoStack = [];
+            clearTimeout(skAutoAdvTimer);
+            skDirty = null;
+            skStrokeTime = e.timeStamp;
+            skStrokeId = e.pointerId;
+            skStrokePen = e.pointerType === 'pen';
             skDrawing = true;
             skFormenBarDraw(true); // お題モード中は描いてる間だけお題バーを隠す（お題に被らないように）
             skTraceRec = null; // 記録は一旦リセットし、条件を満たす経路でのみ下で初期化する
@@ -1177,6 +1380,7 @@
             if (skLiveActive) { skLiveCtx.clearRect(0, 0, skCW, skCH); skLive.style.opacity = String(skEffAlpha()); }
             const c = skTargetCtx();
             const p = skPos(e);
+            skMarkPoint(p);
             skLastX = p.x; skLastY = p.y; skPrevMidX = p.x; skPrevMidY = p.y; // 中点法の起点
             skStabX = p.x; skStabY = p.y;                                     // 補正の起点
             skRawLastX = p.x; skRawLastY = p.y;                               // 補正前の実位置
@@ -1186,9 +1390,14 @@
             const bc = skBrushCfg();
             c.lineCap = skEraser ? 'round' : bc.cap; // マーカーは角ばった端
             const size = parseInt(document.getElementById('sketch-size').value, 10) || 5;
-            c.lineWidth = skEraser ? size * 3 : size * bc.wMul;
+            skPressure = skStrokePen ? e.pressure : 0.5;
+            const natural = !skEraser && (bc.grain || skBrush === 'pen');
+            const factor = natural ? skWidthFactor(skPressure) : (skStrokePen && e.pressure > 0 ? 0.4 + e.pressure * 1.2 : 1);
+            skMidWidth = skLastWidth = c.lineWidth = (skEraser ? size * 3 : size * bc.wMul) * factor;
             if (bc.grain && !skEraser) {
-                skPencilLine(c, p.x, p.y, p.x, p.y, c.lineWidth); // 鉛筆：タップでも粒の点が残る
+                skNextGrain = 0;
+                skPencilBase = size * bc.wMul;
+                skPencilLine(c, p.x, p.y, p.x, p.y, c.lineWidth, c.lineWidth);
             } else {
                 c.beginPath();
                 c.moveTo(p.x, p.y);
@@ -1199,40 +1408,51 @@
         function skStrokeMove(e){
             if (skLassoPts) { skLassoMove(e); return; } // 投げ縄塗り中
             const c = skTargetCtx();
-            const events = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : [e];
+            const coalesced = e.getCoalescedEvents?.();
+            const events = coalesced?.length ? coalesced : [e];
             c.globalCompositeOperation = skEraser ? 'destination-out' : 'source-over';
             c.strokeStyle = skColor;
             const bc = skBrushCfg();
             c.lineCap = skEraser ? 'round' : bc.cap;
             const size = parseInt(document.getElementById('sketch-size').value, 10) || 5;
             const baseW = skEraser ? size * 3 : size * bc.wMul;
+            const rect = skCanvas.getBoundingClientRect();
+            const natural = !skEraser && (bc.grain || skBrush === 'pen');
             for (let i = 0; i < events.length; i++) {
-                const raw = skPos(events[i]);
+                const raw = skPos(events[i], rect);
+                const distance = Math.hypot(raw.x - skRawLastX, raw.y - skRawLastY);
+                skMarkPoint(raw, size);
+                const dt = Math.min(50,Math.max(1,events[i].timeStamp - skStrokeTime));
+                skStrokeTime = events[i].timeStamp;
                 let px = raw.x, py = raw.y;
                 skRawLastX = raw.x; skRawLastY = raw.y; // 補正前の実位置を控える（離した時に終点を合わせる）
                 if (skStab) { // 入力点を直前位置へ寄せて揺れを均す（指描きの線が滑らかに）
-                    skStabX += (raw.x - skStabX) * skStabK; skStabY += (raw.y - skStabY) * skStabK;
+                    // 低速時は設定どおり補正し、速い払いではペン先との距離を抑える。
+                    const lag = Math.hypot(raw.x - skStabX, raw.y - skStabY);
+                    const follow = natural ? 1 - (4 + skStabStr) / Math.max(1,lag) : 0;
+                    const k = Math.max(follow, 1 - Math.pow(1-skStabK,dt*0.12));
+                    skStabX += (raw.x-skStabX)*k; skStabY += (raw.y-skStabY)*k;
                     px = skStabX; py = skStabY;
                 }
                 if (skTraceRec) skTraceRec.push({ x: px, y: py }); // 手ブレ補正適用後（実際に画面に描かれる点）を記録
                 let pw = (events[i].pointerType === 'pen' && events[i].pressure > 0) ? (0.4 + events[i].pressure * 1.2) : 1;
+                if (natural && skStrokePen) {
+                    // 細かな筆圧ノイズだけを均す。速く動くときは追従を早める。
+                    const blend = 1 - Math.exp(-dt / 9 - distance / 18);
+                    if (events[i].pressure > 0) skPressure += (events[i].pressure - skPressure) * blend;
+                    pw = skWidthFactor(skPressure);
+                }
                 if (bc.speedW && !skEraser) {
                     // ボールペン：速く引くほど僅かに痩せる（インクが追いつかない掠れ感の近似）
-                    const sp = Math.hypot(px - skLastX, py - skLastY);
+                    const sp = Math.hypot(px - skLastX, py - skLastY) * (1000/120) / dt;
                     pw *= Math.max(0.7, Math.min(1.06, 1.06 - sp * 0.012));
                 }
-                c.lineWidth = baseW * pw;
+                const width = baseW * pw;
                 const midX = (skLastX + px) / 2, midY = (skLastY + py) / 2;
-                if (bc.grain && !skEraser) {
-                    // 鉛筆：線ではなく粒状スタンプで埋める（質感の主役）
-                    skPencilLine(c, skLastX, skLastY, px, py, c.lineWidth);
-                } else {
-                    // 中点法：直前中点→今回中点を、実サンプル点を制御点にした2次曲線でつなぐ（なめらか）
-                    c.beginPath();
-                    c.moveTo(skPrevMidX, skPrevMidY);
-                    c.quadraticCurveTo(skLastX, skLastY, midX, midY);
-                    c.stroke();
-                }
+                const midWidth = natural ? (skLastWidth + width) / 2 : width;
+                skBrushCurve(c, midX, midY, midWidth);
+                skMidWidth = midWidth;
+                skLastWidth = width;
                 skPrevMidX = midX; skPrevMidY = midY;
                 skLastX = px; skLastY = py;
             }
@@ -1240,6 +1460,7 @@
         function skEndStroke(){
             if (!skDrawing) return;
             skDrawing = false;
+            skStrokeId = null; skStrokePen = false;
             skFormenBarDraw(false); // 描き終わったらお題バーを戻す
             if (skLassoPts) { skLassoCommit(); return; } // 投げ縄塗りを確定
             let skJustTraced = false;
@@ -1250,12 +1471,8 @@
             // 補正ONのときは補正後の点が実位置より遅れているので、終点は“本当に離した位置”へ合わせる
             // （こうしないと素早い線が途中で切れて短く見える＝補正が効いていないように感じる原因）。
             const c = skTargetCtx();
-            const endX = skStab ? skRawLastX : skLastX, endY = skStab ? skRawLastY : skLastY;
-            if (skBrushCfg().grain && !skEraser) {
-                skPencilLine(c, skPrevMidX, skPrevMidY, endX, endY, c.lineWidth); // 鉛筆は最後の隙間もスタンプで埋める
-            } else {
-                c.beginPath(); c.moveTo(skPrevMidX, skPrevMidY); c.lineTo(endX, endY); c.stroke();
-            }
+            // 離した位置は終点にだけ使い、直前の制御点と最後の有効な筆圧を残す。
+            skBrushCurve(c, skRawLastX, skRawLastY, skLastWidth);
             if (skLiveActive) {
                 skCtx.globalCompositeOperation = 'source-over';
                 skCtx.globalAlpha = skEffAlpha();
@@ -1268,7 +1485,8 @@
             // 消しゴム後は destination-out が残るので必ず通常合成へ戻す
             // （これを忘れると次の「薄く」やリサイズ復元が消去動作になってしまう）
             skCtx.globalCompositeOperation = 'source-over';
-            skCommitSnap(); // 描き終わりの確定状態を記録（pen up時なので体感の引っかかり無し）
+            skRedoBackup = [];
+            skCommitSnap(true);
             skFlushPendingMemHide(); // タイマー終了で保留していた「薄く＆隠す」があればここで実行
             if (skJustTraced && skFormenOn && fmTracePath) skAutoJudgeTrace(); // なぞる系お題：自動採点＋自動で次のお題へ
         }
@@ -1281,6 +1499,7 @@
         function skCancelStroke(){
             if (!skDrawing) return;
             skDrawing = false;
+            skStrokeId = null; skStrokePen = false;
             skFormenBarDraw(false); // 描画取消でもお題バーを戻す
             skTraceRec = null; // 記録中の描点を破棄（skLastTraceは変えない）
             skRedoStack = skRedoBackup; // 描き始めで消したやり直し履歴を復元（2/3本指ジェスチャー時）
@@ -1302,7 +1521,8 @@
         // 投げ縄塗り：なぞっている線（軌跡）は常に表示。設定ONなら「塗られる範囲」を
         // 半透明シルエット＋閉じる線で予測表示（最初の実装の挙動）。OFFなら軌跡だけ。
         function skLassoMove(e){
-            const events = (typeof e.getCoalescedEvents === 'function') ? e.getCoalescedEvents() : [e];
+            const coalesced = e.getCoalescedEvents?.();
+            const events = coalesced?.length ? coalesced : [e];
             for (let i = 0; i < events.length; i++) { const p = skPos(events[i]); skLassoPts.push({ x: p.x, y: p.y }); }
             skLiveCtx.clearRect(0, 0, skCW, skCH);
             if (skLassoPts.length < 2) return;
@@ -1346,9 +1566,27 @@
 
         /* ── 描画（ペン/マウス/1本指）はポインタイベントで処理 ── */
         const skTouches = new Map();
+        let skStrokeId = null, skStrokePen = false, skStrokeTime = 0;
+        let penOnly = CroquisStore.getRaw(CROQUIS_KEYS.PEN_ONLY) === '1';
+        function updatePenButton() {
+            const button = document.getElementById('sk-pen-only');
+            button.textContent = penOnly ? '指描画 OFF' : '指描画 ON';
+            button.setAttribute('aria-pressed',String(!penOnly));
+        }
+        window.skTogglePenOnly = function(){
+            penOnly = !penOnly;
+            CroquisStore.setRaw(CROQUIS_KEYS.PEN_ONLY,penOnly ? '1' : '0','指描画');
+            updatePenButton();
+        };
+        updatePenButton();
         skCanvas.addEventListener('pointerdown', function(e){
             if (e.pointerType === 'mouse' && e.button !== 0) return;
             e.preventDefault();
+            if (skStrokePen || (e.pointerType === 'touch' && penOnly)) return;
+            if (e.pointerType === 'pen') {
+                if (skDrawing) skCancelStroke();
+                skTouches.clear(); gFingerMax = 0; skPinchActive = false;
+            }
             try { skCanvas.setPointerCapture(e.pointerId); } catch(_){ /* 一部ブラウザ非対応でも無害なため無視 */ }
             if (e.pointerType === 'touch') {
                 skTouches.set(e.pointerId, true);
@@ -1360,23 +1598,31 @@
         }, { passive: false });
         skCanvas.addEventListener('pointermove', function(e){
             if (e.pointerType === 'touch' && skTouches.size > 1) return; // ジェスチャ中は描かない
-            if (!skDrawing) return;
+            if (!skDrawing || e.pointerId !== skStrokeId) return;
             e.preventDefault();
             skStrokeMove(e);
         }, { passive: false });
         function skPointerEnd(e){
             if (e.pointerType === 'touch') skTouches.delete(e.pointerId);
+            if (e.pointerId !== skStrokeId) return;
+            if (skDrawing && !skLassoPts) {
+                const p = skPos(e);
+                skMarkPoint(p);
+                skRawLastX = p.x; skRawLastY = p.y;
+            }
             skEndStroke();
             skAutoHideEnd(); // 指を離したら、自動で畳んだ下ツールを少し待って戻す
         }
         skCanvas.addEventListener('pointerup', skPointerEnd, { passive: true });
         skCanvas.addEventListener('pointercancel', function(e){
             if (e.pointerType === 'touch') skTouches.delete(e.pointerId);
+            if (e.pointerId !== skStrokeId) return;
             skCancelStroke();
             skAutoHideEnd();
         }, { passive: true });
         // 「並べる」モードではキャンバスが右半分だけなので、左のお手本側でもスポイトが効くようステージでも拾う
         skStage.addEventListener('pointerdown', function(e){
+            if (e.target.closest('button, .sk-pop')) return;
             if (e.target === skCanvas) return; // キャンバス上は上のハンドラで処理済み（二重拾い防止）
             if (e.pointerType === 'mouse' && e.button !== 0) return;
             skHandleEyedrop(e);
@@ -1410,7 +1656,7 @@
             skCursorEl.style.transform = 'translate(' + (e.clientX - r.left).toFixed(1) + 'px,' + (e.clientY - r.top).toFixed(1) + 'px)';
             if (skCursorMode === 2) { // ブラシ径の丸：見た目の直径＝ペン太さ×表示倍率（並べる時の描画側は等倍）
                 const size = parseInt(document.getElementById('sketch-size').value, 10) || 5;
-                const dia = Math.max(4, size * (skSide ? 1 : skZoom));
+                const dia = Math.max(4, size * (skEraser ? 3 : skBrushCfg().wMul) * (skSide ? 1 : skZoom));
                 skCursorRing.style.width = skCursorRing.style.height = dia + 'px';
                 skCursorRing.style.left = skCursorRing.style.top = (-dia / 2) + 'px';
             }
@@ -1444,6 +1690,7 @@
             // 文字選択・コールアウト・虫眼鏡（青い選択マーカー）が出て描画が乱れる。
             // 実際の描画は pointer イベント側で行うので、ここで止めても線は引ける。
             e.preventDefault();
+            if (skStrokePen) return;
             const n = e.touches.length;
             if (n > gFingerMax) gFingerMax = n;
             if (n === 1) {
@@ -1489,7 +1736,7 @@
             if (e.touches.length > 0) return;   // まだ指が残っている
             const n = gFingerMax, dur = Date.now() - gStart;
             gFingerMax = 0;
-            if (n === 2 && !gMoved && dur < 900) {
+            if (!skStrokePen && e.type === 'touchend' && n === 2 && !gMoved && dur < 900) {
                 skUndo(); skShowMsg('元に戻す');
                 setTimeout(function(){ skShowMsg(''); }, 800);
             }
@@ -1498,7 +1745,7 @@
         skCanvas.addEventListener('touchcancel', skGestureEnd, { passive: false });
         // PC：ホイールでカーソル位置を中心に拡大／縮小（重ねる＝全体、並べる＝お手本だけ）
         skStage.addEventListener('wheel', function(e){
-            if (!skOpen) return;
+            if (!skOpen || e.target.closest('.sk-pop')) return;
             e.preventDefault();
             const rect = skStage.getBoundingClientRect();
             skZoomAt(e.clientX - rect.left, e.clientY - rect.top, e.deltaY < 0 ? 1.12 : 1 / 1.12);
@@ -1569,45 +1816,82 @@
         });
 
         /* ── 保存（レイアウトに応じて合成） ── */
-        window.skSave = function(){
-            const r = skStage.getBoundingClientRect();
-            const out = document.createElement('canvas');
-            out.width = Math.round(r.width * 2); out.height = Math.round(r.height * 2);
-            const c = out.getContext('2d');
-            c.fillStyle = skPaper || '#1e1e1e'; c.fillRect(0, 0, out.width, out.height); // 紙の色で背景を塗る（画面と一致）
-            const imgAreaW = skSide ? out.width / 2 : out.width;
-            const cvX = skSide ? out.width / 2 : 0;
-            try {
-                if (skImg.style.visibility !== 'hidden' && skImg.naturalWidth > 0) {
-                    const ratio = Math.min(imgAreaW / skImg.naturalWidth, out.height / skImg.naturalHeight);
-                    const w = skImg.naturalWidth * ratio, h = skImg.naturalHeight * ratio;
-                    c.globalAlpha = parseFloat(skImg.style.opacity || '1') || 1;
-                    c.save();
-                    c.translate(imgAreaW / 2, out.height / 2);
-                    if (skFlipH) c.scale(-1, 1);
-                    if (skFlipV) c.scale(1, -1);
-                    c.filter = skImgFilterCSS(); // 反転＋モノクロ/二階調を保存にも反映
-                    c.drawImage(skImg, -w / 2, -h / 2, w, h);
-                    c.restore();
-                    c.globalAlpha = 1;
+        // 開いた時点の用紙を固定。非表示の資料は合成候補にも含めない。
+        const exportDialog = document.getElementById('sk-export');
+        const preview = document.getElementById('sk-preview');
+        const includeRef = document.getElementById('sk-export-ref');
+        const exportNote = document.getElementById('sk-export-note');
+        let exportSheet = null;
+        function renderExport() {
+            const sheet = exportSheet;
+            if (!sheet) return;
+            const withRef = includeRef.checked && !includeRef.disabled;
+            preview.width = sheet.width * (withRef && sheet.side ? 2 : 1);
+            preview.height = sheet.height;
+            const c = preview.getContext('2d');
+            c.fillStyle = sheet.paper;
+            c.fillRect(0,0,preview.width,preview.height);
+            if (withRef) {
+                c.save();
+                const ratio = Math.min(sheet.width/sheet.ref.width,sheet.height/sheet.ref.height);
+                const w = sheet.ref.width*ratio, h = sheet.ref.height*ratio;
+                c.translate(sheet.width/2 + (sheet.side ? sheet.shift*(sheet.width-w)/2 : 0),sheet.height/2);
+                c.scale(sheet.flipH ? -1 : 1,sheet.flipV ? -1 : 1);
+                c.filter = sheet.filter;
+                c.globalAlpha = sheet.opacity;
+                c.drawImage(sheet.ref,-w/2,-h/2,w,h);
+                c.restore();
+                try { c.getImageData(0,0,1,1); }
+                catch (_) {
+                    includeRef.disabled = true; includeRef.checked = false;
+                    exportNote.textContent = '外部画像の制限により、描画のみ保存できます。';
+                    renderExport(); return;
                 }
-            } catch(_){ /* CORS不可画像は描画スキップ */ }
+            }
+            c.drawImage(sheet.ink,preview.width-sheet.width,0,sheet.width,sheet.height);
+        }
+        window.skSave = function(){
+            if (exportDialog.open) return;
+            if (skDrawing) skEndStroke();
+            clearTimeout(skAutoAdvTimer);
+            const opacity = Number(skImg.style.opacity || '1');
+            const visible = opacity > 0 && !skFormenOn && skImg.complete && skImg.naturalWidth &&
+                getComputedStyle(skImg).visibility === 'visible' && getComputedStyle(skImg).display !== 'none';
+            const ink = document.createElement('canvas');
+            ink.width = skCanvas.width; ink.height = skCanvas.height;
+            ink.getContext('2d').drawImage(skCanvas,0,0);
+            const width = Math.round(skCW*2), height = Math.round(skCH*2);
+            let ref = null;
+            if (visible) {
+                ref = document.createElement('canvas');
+                const fit = Math.min(1,width/skImg.naturalWidth,height/skImg.naturalHeight);
+                ref.width = Math.max(1,Math.round(skImg.naturalWidth*fit));
+                ref.height = Math.max(1,Math.round(skImg.naturalHeight*fit));
+                ref.getContext('2d').drawImage(skImg,0,0,ref.width,ref.height);
+            }
+            exportSheet = { ink,ref,width,height,opacity,side:skSide,paper:skPaper,
+                shift:skConverge,flipH:skFlipH,flipV:skFlipV,filter:skImgFilterCSS() };
+            includeRef.checked = false;
+            includeRef.disabled = !visible;
+            exportNote.textContent = visible ? '初期設定では自分の描画だけを保存します。' : '表示中のお手本がないため、描画のみ保存します。';
+            renderExport();
+            exportDialog.showModal();
+        };
+        window.skRenderExport = renderExport;
+        window.skDownload = function(){
             try {
-                c.drawImage(skCanvas, cvX, 0, skSide ? out.width / 2 : out.width, out.height);
                 const a = document.createElement('a');
                 a.download = 'croquis_sketch_' + Date.now() + '.png';
-                a.href = out.toDataURL('image/png');
+                a.href = preview.toDataURL('image/png');
+                if (!a.href.startsWith('data:image/png')) throw new Error('PNG');
                 a.click();
-            } catch(_) {
-                alert('この画像は保存に対応していません（外部画像の制限）。描画のみ保存します。');
-                try {
-                    const a = document.createElement('a');
-                    a.download = 'croquis_sketch_' + Date.now() + '.png';
-                    a.href = skCanvas.toDataURL('image/png');
-                    a.click();
-                } catch(e){ console.warn("croquis: スケッチ保存に失敗", e); }
-            }
+                exportDialog.close();
+            } catch (_) { exportNote.textContent = 'PNGを作成できませんでした。画面を小さくして再試行してください。'; }
         };
+        exportDialog.addEventListener('close', () => {
+            exportSheet = null;
+            preview.width = preview.height = 1;
+        });
 
         /* ════════════════════════════════════════════════════════
            5b) ウォームアップ — 一筆書き（フォルメン線描）のお題
@@ -1842,15 +2126,15 @@
             const mem = document.getElementById('sketch-mem-btn');
             const sec = document.getElementById('sketch-memsec');
             if (on === skFormenOn) { if (on) fmRender(); return; }
+            clearTimeout(skAutoAdvTimer);
             skFormenOn = on;
             if (on) {
                 // 直前の描画（模写など）を退避し、なぞり用にキャンバスを空にする（終了時に復元）
-                try { skFormenBackup = (skCanvas.width > 0) ? skCanvas.toDataURL() : null; } catch(_){ skFormenBackup = null; }
-                skFormenBackupW = skCW; skFormenBackupH = skCH; skFormenBackupLeft = skLeft;
+                skFormenBackup = skCurSnap;
                 skFormenPrevSide = skSide;
                 if (skSide) { skSide = false; skApplyLayout(true); } // ウォームアップは全画面で
                 skImg.style.visibility = 'hidden';                  // 参考画像は隠す
-                skClearSilent();
+                skClearSilent(false);
                 if (mem) mem.style.display = 'none';
                 if (sec) sec.style.display = 'none';
                 if (skFormenSvg) skFormenSvg.style.display = 'block';
@@ -1872,10 +2156,8 @@
                 // なぞり描きを消して、退避していた描画を元の大きさ・位置で戻す
                 skCtx.clearRect(0, 0, skCW, skCH); skUndoStack = []; skRedoStack = [];
                 if (skFormenBackup) {
-                    const data = skFormenBackup, bw = skFormenBackupW, bh = skFormenBackupH, bleft = skFormenBackupLeft;
-                    const im = new Image();
-                    im.onload = function(){ skCtx.drawImage(im, bleft - skLeft, 0, bw, bh); skCommitSnap(); };
-                    im.src = data;
+                    skRestore(skFormenBackup);
+                    skCommitSnap();
                     skFormenBackup = null;
                 } else { skCommitSnap(); }
                 skSetState('free'); // 参考画像の表示状態を元に戻す
@@ -1945,12 +2227,14 @@
             skClearSessionTimer();
             let phase = 'draw', sec = skCurSec();
             skCountdown.style.display = 'block'; skCountdown.textContent = skFmtSec(sec);
+            let end = Date.now() + sec*1000;
             skSessionTimer = setInterval(function(){
-                sec--;
+                if (imageLoading || exportDialog.open) { end = Date.now()+sec*1000; return; }
+                sec = Math.ceil((end-Date.now())/1000);
                 if (sec > 0) { skCountdown.textContent = (phase === 'compare' ? '見比べ ' : '') + skFmtSec(sec); return; }
                 if (phase === 'draw' && skCmpOn) {
                     // 描画時間が終わったら“即次”ではなく、お手本をはっきり見せて描いた線と見比べる時間を作る
-                    phase = 'compare'; sec = skCmpSec();
+                    phase = 'compare'; sec = skCmpSec(); end = Date.now()+sec*1000;
                     skImg.style.visibility = 'visible'; skImg.style.opacity = '1';
                     skShowMsg('お手本と見比べよう（重ねるレイアウトだと重なって比較できます／「次へ」で進む）');
                     skCountdown.textContent = '見比べ ' + skFmtSec(sec);
@@ -1959,7 +2243,7 @@
                 // 次のポーズへ（タイマー内からの呼び出しなので仕切り直しはこの関数が担当）
                 skNextImage(true);
                 skShowMsg('次のポーズ！'); setTimeout(function(){ if (skTimerOn) skShowMsg(''); }, 1200);
-                phase = 'draw'; sec = skCurSec();
+                phase = 'draw'; sec = skCurSec(); end = Date.now()+sec*1000;
                 skCountdown.style.display = 'block'; skCountdown.textContent = skFmtSec(sec);
             }, 1000);
         }
@@ -2023,7 +2307,10 @@
             if (skOpen) { skFlash(msg, ms); return; }
             if (typeof window.showToast === 'function') window.showToast(msg, ms); else alert(msg);
         }
+        let refTimeout = null;
         function skClearRef(){
+            clearTimeout(refTimeout);
+            skImg.onload = null;
             skRefOverride = false;
             skImg.onerror = null;
             if (skRefObjUrl) { try { URL.revokeObjectURL(skRefObjUrl); } catch(_){ } skRefObjUrl = null; }
@@ -2037,6 +2324,10 @@
             else skImg.removeAttribute('crossorigin');
             skImg.onerror = function(){ skImg.onerror = null; skClearRef(); skSyncImage();
                 skFlash('この画像は直リンクで表示できませんでした。画像を右クリック→「画像をコピー」して Ctrl+V してください（pixiv等はこの方法が確実）', 4800); };
+            skImg.onload = () => clearTimeout(refTimeout);
+            if (!isObjUrl) refTimeout = setTimeout(() => {
+                if (skRefOverride && !skImg.complete) skImg.onerror();
+            },20000);
             skImg.src = src;
             skApplyImgFilters(); // 反転・モノクロ・二階調を手動の参考画像にも反映（transformを消さない）
             if (skFormenOn) skSetFormen(false);
@@ -2044,7 +2335,7 @@
             skFlash('参考画像を表示しました', 2000);
         }
         function skSetRefUrl(u){
-            u = String(u || '').trim();
+            u = referenceUrl(u);
             if (!/^https?:\/\//.test(u)) { skFlash('http(s) で始まる画像URLを貼り付けてください', 2600); return; }
             if (skClassifyUrl(u) === 'page') { skFlash('ページのURLのようです。画像そのものを右クリック→「画像をコピー」して Ctrl+V してください', 4800); return; }
             u = u.replace(/(pinimg\.com\/)\d+x(\/)/, '$1736x$2'); // Pinterestサムネを大きいサイズに
@@ -2057,21 +2348,19 @@
         }
         // 練習リスト（プール）に1枚追加（File でも {data:URL} でもOK）
         function skAddToPool(item){
-            if (sourceImages.length === 0) { applyLoadedFiles([item]); return; }
-            sourceImages.push(item); originalOrder.push(item);
-            if (!isFavMode) images = sourceImages;
-            if (typeof updateImageCounter === 'function') updateImageCounter();
-            if (typeof updatePreloadQueue === 'function') updatePreloadQueue();
+            return applyLoadedFiles([item],true);
         }
         // URLが本当に表示できるか確かめてからプールに追加（ダメなら理由を案内）
         function skTestAndAddUrl(u){
+            u = referenceUrl(u);
+            if (!u) { skNotify("画像URLを確認してください",true); return; }
             let host = ''; try { host = new URL(u).hostname; } catch(_){ }
             const big = u.replace(/(pinimg\.com\/)\d+x(\/)/, '$1736x$2');
             const test = new Image();
             if (SK_CORS_HOSTS.test(host)) test.crossOrigin = 'anonymous';
             test.onload  = function(){ skAddToPool({ name: 'paste_' + Date.now(), data: big, cors: SK_CORS_HOSTS.test(host) }); skNotify('練習リストに画像を追加しました', false); };
             test.onerror = function(){ skNotify('この画像は直リンクで表示できませんでした。画像を右クリック→「画像をコピー」して貼り付けてください（pixiv等はこの方法が確実）', true); };
-            test.src = big;
+            checkRemoteImage(test,big);
         }
         // 取り込みの入口（貼付/ドロップ共通）：描画モード中は参考画像、通常はプール追加
         function skUseImageFile(f){
@@ -2092,6 +2381,7 @@
         };
         // コピー＆ペースト（画像そのもの＝最も確実 / または画像URL）。アプリ全体で有効。
         document.addEventListener('paste', function(e){
+            if (exportDialog.open) return;
             const ae = document.activeElement;
             if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return; // 入力欄への貼付は邪魔しない
             const dt = e.clipboardData; if (!dt) return;
@@ -2140,6 +2430,7 @@
                 || document.getElementById('tag-panel').classList.contains('open');
         };
         document.addEventListener('keydown', function(e){
+            if (exportDialog.open) return;
             const ae = document.activeElement;
             if (ae && (ae.tagName === 'SELECT' || ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) return;
             const S = window.CroquisShortcuts;

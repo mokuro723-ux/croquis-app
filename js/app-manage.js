@@ -57,7 +57,7 @@
                 div.appendChild(img);
                 div.appendChild(overlay);
                 div.appendChild(check);
-                if (favNameSet.has(item.name)) {
+                if (favNameSet.has(imageKey(item))) {
                     const badge = document.createElement('div');
                     badge.className = 'ms-fav';
                     badge.textContent = '⭐';
@@ -310,96 +310,54 @@
             el._msgTimer = setTimeout(function() { updateMultiSelectCount(); }, 2000);
         }
 
-        async function multiSelectFav() {
-            if (multiSelectSet.size === 0) return;
-            const targets = Array.from(multiSelectSet)
-                .map(function(i) { return sourceImages[i]; })
-                .filter(function(item) { return item && !favNameSet.has(item.name); });
-            if (targets.length === 0) { showMultiSelectMsg('選択中は既にお気に入り登録済みです'); return; }
-
-            // ── 即時UI更新（体感速度優先）──
-            targets.forEach(function(item) {
-                // data はまだ null だがキーで管理するので問題なし
-                dbFavImages.push({ name: item.name, data: null });
-            });
-            rebuildFavNameSet();
-
-            // ⭐バッジを差分追加
-            ui.msGrid.querySelectorAll('.ms-thumb').forEach(function(thumb) {
-                const item = sourceImages[parseInt(thumb.dataset.idx)];
-                if (!item) return;
-                if (favNameSet.has(item.name) && !thumb.querySelector('.ms-fav')) {
-                    const badge = document.createElement('div');
-                    badge.className = 'ms-fav'; badge.textContent = '⭐';
-                    thumb.appendChild(badge);
-                }
-            });
-            showMultiSelectMsg(`⭐ ${targets.length}件をお気に入りに登録しました`);
-
-            // ── バックグラウンドでDB保存（順次処理して負荷を分散）──
-            for (let i = 0; i < targets.length; i++) {
-                const item = targets[i];
-                const url = await saveFavFileToDB(item); // Blobを保存し表示用 blob: URL を取得
-                const entry = dbFavImages.find(function(f) { return f.name === item.name; });
-                if (entry && url) entry.data = url;
-            }
-            rebuildFavNameSet(); // 新しい blob: URL を favUrlSet にも反映（自動revokeから守る）
+        async function editSelectedFavorites(remove) {
+            const targets = Array.from(multiSelectSet, i => sourceImages[i])
+                .filter(item => item && favNameSet.has(imageKey(item)) === remove);
+            if (!targets.length) { showMultiSelectMsg('対象の画像がありません'); return; }
+            if (!await changeFavorites(targets, remove)) return;
+            renderMultiSelectGrid();
+            showMultiSelectMsg(remove ? 'お気に入りを解除しました' : 'お気に入りに登録しました');
         }
-
-        async function multiSelectUnfav() {
-            if (multiSelectSet.size === 0) return;
-            const targets = Array.from(multiSelectSet)
-                .map(function(i) { return sourceImages[i]; })
-                .filter(function(item) { return item && favNameSet.has(item.name); });
-            if (targets.length === 0) { showMultiSelectMsg('選択中にお気に入り登録済みの画像がありません'); return; }
-            targets.forEach(function(item) {
-                const entry = dbFavImages.find(function(f){ return f.name === item.name; });
-                if (entry && typeof entry.data === 'string' && entry.data.indexOf('blob:') === 0) URL.revokeObjectURL(entry.data);
-                dbFavImages = dbFavImages.filter(function(f) { return f.name !== item.name; });
-                deleteFavFromDB(item.name);
-            });
-            rebuildFavNameSet();
-            // ⭐バッジを差分削除
-            ui.msGrid.querySelectorAll('.ms-thumb').forEach(function(thumb) {
-                const item = sourceImages[parseInt(thumb.dataset.idx)];
-                if (!item) return;
-                if (!favNameSet.has(item.name)) {
-                    const badge = thumb.querySelector('.ms-fav');
-                    if (badge) badge.remove();
-                }
-            });
-            showMultiSelectMsg(`☆ ${targets.length}件のお気に入りを解除しました`);
-        }
+        function multiSelectFav() { return editSelectedFavorites(false); }
+        function multiSelectUnfav() { return editSelectedFavorites(true); }
 
         function multiSelectSkip() {
             if (multiSelectSet.size === 0) return;
             const targets = Array.from(multiSelectSet)
                 .map(function(i) { return sourceImages[i]; })
-                .filter(function(item) { return item && !skipNameSet.has(item.name); });
+                .filter(function(item) { return item && !matchImageKey(skipNameSet,item); });
             targets.forEach(function(item) {
-                skipList.push(item.name);
-                skipNameSet.add(item.name);
+                skipList.push(imageKey(item));
+                skipNameSet.add(imageKey(item));
             });
             if (targets.length > 0) flushSkipList();
             showMultiSelectMsg(`🗑️ ${targets.length}件をスキップ登録しました`);
         }
 
-        function clearManageData() {
+        async function clearManageData() {
             if(!confirm("お気に入り画像データ、スキップ設定をすべて削除して初期化しますか？")) return;
-            skipList = []; dbFavImages = []; CroquisStore.remove(CROQUIS_KEYS.SKIPS); CroquisStore.remove('croquis_skips');
+            if (!favoritesLoaded || favoriteBusy) { showToast('お気に入りを更新中です'); return; }
+            favoriteBusy = true;
+            try { await writeFavorites(store => store.clear()); }
+            catch (err) { alert('お気に入りを消去できませんでした'); return; }
+            finally { favoriteBusy = false; }
+            const cleared = CroquisStore.remove(CROQUIS_KEYS.SKIPS) && CroquisStore.remove('croquis_skips');
+            if (cleared) { skipList = []; skipDirty = false; }
+            for (const row of dbFavImages) if (row.data.startsWith('blob:')) URL.revokeObjectURL(row.data);
+            dbFavImages = [];
             rebuildFavNameSet();
             rebuildSkipNameSet();
-            if (db) { const tx = db.transaction(storeName, "readwrite"); tx.onerror = function(){}; tx.objectStore(storeName).clear(); }
+            clearPreloadUrl();
             setVisible(ui.favIcon, false); ui.managePopup.classList.toggle('show', false);
             isFavMode = false; showFavsOnly = false; showHiddenOnly = false; ui.historyFilterBtn.textContent = '全て (履歴)';
             if (sourceImages.length > 0) {
                 images = sourceImages; currentIndex = 0; historyList = [0]; historyPos = 0; loadImage();
             } else {
-                images = []; currentIndex = 0; historyList = []; historyPos = -1;
+                images = []; currentIndex = 0; historyList = []; historyPos = -1; stopTimer(); loadImage();
             }
             updateImageCounter();
             if(isHistoryPanelOpen) renderHistoryThumbs();
-            alert("データを完全にリセットしました。");
+            alert(cleared ? 'お気に入りとスキップ設定を消去しました。' : 'お気に入りを消去しましたが、スキップ設定の削除に失敗しました。');
         }
 
         // この関数は features.js の巡回シャッフルが window.pickShuffledIndex で上書きするため、
@@ -640,7 +598,7 @@
                     let fileItem = null;
                     for (let j = 0; j < sourceImages.length; j++) {
                         const it = sourceImages[j];
-                        if (it && it.name === name) { fileItem = it; break; }
+                        if (it && matchImageKey(new Set([name]),it) === name) { fileItem = it; break; }
                     }
                     hiddenEntries.push({ name: name, file: fileItem });
                 }
@@ -651,8 +609,8 @@
                     const imgEl = document.createElement('img');
                     imgEl.className = 'history-thumb';
                     if (entry.file) {
-                        const url = URL.createObjectURL(entry.file);
-                        historyUrls.push(url);
+                        const url = entry.file.data || URL.createObjectURL(entry.file);
+                        if (!entry.file.data) historyUrls.push(url);
                         imgEl.src = url;
                     }
                     const btn = document.createElement('button');
@@ -736,7 +694,7 @@
                         };
                     })(i);
                     thumbDiv.appendChild(imgEl);
-                    const isFav = isFavMode ? true : favNameSet.has(item.name);
+                    const isFav = isFavMode ? true : favNameSet.has(imageKey(item));
                     if (isFav) {
                         const badge = document.createElement('div');
                         badge.className  = 'fav-badge';

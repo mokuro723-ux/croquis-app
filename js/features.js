@@ -141,6 +141,7 @@
               タイマーの時間選択「クラス…」から開始
         ════════════════════════════════════════════════════════ */
         let clActive = false, clPlan = [], clStep = 0, clI = 0, clPrevSec = 60;
+        window.classResting = () => clRestTick !== null;
         let clEdit = [], clRestTick = null, clRestCb = null;
         const CL_PRESETS = [
             { name: 'ウォームアップ 10分', plan: [{s:30,c:10},{s:60,c:5}] },
@@ -265,12 +266,13 @@
             clearTimeout(timerTickId); timerTickId = null;
             cancelAnimationFrame(animationFrameId); animationFrameId = null;
             clRestCb = cb;
+            const deadline = Date.now() + sec * 1000;
             let r = sec;
             document.getElementById('cl-rest-count').textContent = r;
             document.getElementById('cl-rest').classList.add('on');
             clearInterval(clRestTick);
             clRestTick = setInterval(function(){
-                r--;
+                r = Math.ceil((deadline - Date.now()) / 1000);
                 if (r <= 0) { skipClassRest(); }
                 else document.getElementById('cl-rest-count').textContent = r;
             }, 1000);
@@ -325,7 +327,7 @@
               そのままプールに追加できる（PC）。スマホはURL追加で。
         ════════════════════════════════════════════════════════ */
         function urlToItem(url){
-            let u = String(url).trim();
+            let u = referenceUrl(String(url).trim());
             if (!/^https?:\/\//.test(u)) return null;
             // Pinterestのサムネイルは大きいサイズに引き上げる
             u = u.replace(/(pinimg\.com\/)\d+x(\/)/, '$1736x$2');
@@ -343,20 +345,12 @@
             const test = new Image();
             if (item.cors) test.crossOrigin = 'anonymous';
             test.onload = function(){
-                if (sourceImages.length === 0) {
-                    applyLoadedFiles([item]);
-                } else {
-                    sourceImages.push(item); originalOrder.push(item);
-                    if (!isFavMode) images = sourceImages;
-                    updateImageCounter();
-                    if (typeof updatePreloadQueue === 'function') updatePreloadQueue();
-                }
-                showToast('画像を追加しました（計' + sourceImages.length + '枚）');
+                applyLoadedFiles([item], true).then(() => showToast('画像を追加しました（計' + sourceImages.length + '枚）'));
             };
             test.onerror = function(){
                 showToast('この画像は表示できませんでした。ページのURLではなく、画像そのものを右クリック→「画像をコピー」して貼り付けてください（pixiv等はこの方法が確実）', 5200);
             };
-            test.src = item.data;
+            checkRemoteImage(test,item.data);
             return true;
         };
         // 他サイト（Pinterest等）から画像をドラッグ＆ドロップ → URLとして追加
@@ -416,17 +410,5 @@
             row.appendChild(urlBtn);
         })();
 
-        /* ════════════════════════════════════════════════════════
-           7) オンライン素材の接続を先回りで温める（読み込み体感の高速化）
-        ════════════════════════════════════════════════════════ */
-        ['https://upload.wikimedia.org','https://commons.wikimedia.org',
-         'https://images.metmuseum.org','https://collectionapi.metmuseum.org',
-         'https://www.artic.edu','https://api.artic.edu',
-         'https://openaccess-cdn.clevelandart.org','https://openaccess-api.clevelandart.org',
-         'https://picsum.photos','https://fastly.picsum.photos','https://i.pinimg.com'
-        ].forEach(function(h){
-            const l = document.createElement('link');
-            l.rel = 'preconnect'; l.href = h; l.crossOrigin = 'anonymous';
-            document.head.appendChild(l);
-        });
+        // オンライン素材への接続は検索・追加を行ったときに限る。
     })();

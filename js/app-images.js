@@ -1,4 +1,27 @@
-        function applyLoadedFiles(files) {
+        // 追加と置換を選択順に処理。大きなフォルダも1枚ずつ識別する。
+        let importQueue = Promise.resolve();
+        function applyLoadedFiles(files, append = false) {
+            const incoming = Array.from(files);
+            importQueue = importQueue.then(async () => {
+                const ready = [];
+                if (incoming.length > 20) showToast(incoming.length + "枚の画像を確認しています…");
+                for (const item of incoming) {
+                    try { await identifyImage(item); ready.push(item); }
+                    catch (err) { console.warn('画像の読み取りをスキップ',err); }
+                }
+                if (ready.length !== incoming.length) showToast('読み取れない画像を除外しました');
+                if (!ready.length) return;
+                if (append && sourceImages.length) {
+                    for (const item of ready) { sourceImages.push(item); originalOrder.push(item); }
+                    if (!isFavMode && !window.croquisTagFilter) images = sourceImages;
+                    updateImageCounter();
+                    updatePreloadQueue();
+                } else replaceImages(ready);
+            }).catch(err => { console.warn(err); showToast('画像の読み込みに失敗しました'); });
+            return importQueue;
+        }
+        function replaceImages(files) {
+            window.croquisTagFilter = null;
             if (files.length > 0) { 
                 clearPreloadUrl();
                 originalOrder = files.slice();
@@ -155,7 +178,7 @@
             const isSlot1 = (slotName === 'preload');
             const curUrl  = isSlot1 ? preloadUrl  : preloadUrl2;
             const curName = isSlot1 ? preloadName : preloadName2;
-            const newName = item.name || '';
+            const newName = item; // 同じ画像でもDBのURLとローカルのURLは共有しない
             if (curName === newName && curUrl) return; // 既にロード済み
             revokeIfOwned(curUrl); // 直前のスロットURLを解放（お気に入りの永続URLは消さない）
             const url = item.data ? item.data : URL.createObjectURL(item);
@@ -221,11 +244,39 @@
 
         let pendingTimerStart = false;
 
+        let imageLoading = false, imageTimeout = null;
         function loadImage(skipDepth, skipPreload) {
-            if(images.length === 0) { setVisible(ui.img, false); setVisible(ui.favIcon, false); updateImageCounter(); return; }
-            const item = images[currentIndex];
-            if(!item) return;
             const loadToken = ++imageLoadToken;
+            clearTimeout(imageTimeout);
+            imageLoading = false;
+            if (!images.length) {
+                pendingTimerStart = false;
+                ui.img.removeAttribute('src');
+                revokeIfOwned(currentImageUrl); currentImageUrl = null;
+                setVisible(ui.img,false); setVisible(ui.favIcon,false); updateImageCounter(); return;
+            }
+            const startIndex = currentIndex;
+            // 一巡しても候補がなければ停止。全枚非表示の従来動作は維持する。
+            const allowHidden = !skipNameSet.size || !hasUnskippedInCurrentPool();
+            let tried = skipDepth || 0;
+            while (tried < images.length && !isFavMode && !allowHidden && matchImageKey(skipNameSet,images[currentIndex])) {
+                currentIndex = (currentIndex+1) % images.length;
+                tried++;
+            }
+            if (tried >= images.length || !images[currentIndex]) {
+                if (window.skImageFailed) window.skImageFailed();
+                ui.img.removeAttribute('src');
+                stopTimer(); setVisible(ui.img,false);
+                showToast('表示できる画像がありません。画像を選び直してください',4000);
+                return;
+            }
+            if (historyPos >= 0 && (tried || currentIndex !== startIndex)) historyList[historyPos] = currentIndex;
+            const item = images[currentIndex];
+            imageLoading = true;
+            if (isRunning && !window.classResting?.() && !pendingTimerStart) {
+                clearTimeout(timerTickId); cancelAnimationFrame(animationFrameId);
+                pendingTimerStart = true;
+            }
 
             if (randomFlipEnabled) {
                 const r = Math.floor(Math.random() * 4);
@@ -233,20 +284,17 @@
                 settings.flipV = (r === 2 || r === 3);
             }
 
-            if(!isFavMode && skipNameSet.has(item.name)) {
-                if (hasUnskippedInCurrentPool() && (skipDepth || 0) < images.length) {
-                    setTimeout(function(){ nextImage(true); }, 10);
-                    return;
-                }
-            }
+
 
             isImageHidden = false;
-            const isFav = isFavMode ? true : favNameSet.has(item.name);
+            const isFav = isFavMode ? true : favNameSet.has(imageKey(item));
             setVisible(ui.favIcon, isFav);
 
             /** 画像デコード完了後の共通処理 */
             function onImageReady() {
-                if (loadToken !== imageLoadToken) return;
+                if (loadToken !== imageLoadToken || !imageLoading) return;
+                clearTimeout(imageTimeout);
+                imageLoading = false;
                 setVisible(ui.img, true);
                 applyFilters();
                 clearTimeout(eyeHideTimeout);
@@ -255,7 +303,8 @@
                         isImageHidden = true; applyFilters();
                     }, eyeHideDelay * 1000);
                 }
-                if (pendingTimerStart) {
+                if (pendingTimerStart && isRunning && !window.classResting?.()) {
+                    expectedEndTime = Date.now() + remaining * 1000;
                     pendingTimerStart = false;
                     timerTickLoop();
                     if (!document.hidden) animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
@@ -265,10 +314,15 @@
 
             /** 画像読み込みエラー時の共通処理 */
             function onImageError() {
-                if (loadToken !== imageLoadToken) return;
-                pendingTimerStart = false;
-                if (images.length > 1) nextImage();
+                if (loadToken !== imageLoadToken || !imageLoading) return;
+                imageLoading = false;
+                clearTimeout(imageTimeout);
+                currentIndex = (currentIndex + 1) % images.length;
+                plannedNextIndex = -1;
+                loadImage(tried + 1, false);
+                if (window.skRefreshImage) window.skRefreshImage();
             }
+            if (item.data && /^https?:/.test(item.data)) imageTimeout = setTimeout(onImageError, 20000);
 
             ui.img.onload = null;
             ui.img.onerror = null;
@@ -281,10 +335,10 @@
             let newUrl;
             if (item.data) {
                 newUrl = item.data;
-            } else if (preloadName === item.name && preloadUrl) {
+            } else if (preloadName === item && preloadUrl) {
                 // decode完了前でもURLを流用（createObjectURL節約）
                 newUrl = preloadUrl; preloadUrl = null; preloadedImage = null; preloadName = '';
-            } else if (preloadName2 === item.name && preloadUrl2) {
+            } else if (preloadName2 === item && preloadUrl2) {
                 newUrl = preloadUrl2; preloadUrl2 = null; preloadedImage2 = null; preloadName2 = '';
             } else {
                 newUrl = URL.createObjectURL(item);
@@ -299,19 +353,11 @@
             if (supportsImageDecode) {
                 // decodeが使える環境では、デコード完了後に表示＆タイマー開始
                 ui.img.src = currentImageUrl;
-                ui.img.decode().then(onImageReady).catch(onImageError);
+                ui.img.decode().then(onImageReady, onImageError);
             } else {
                 // decode非対応ブラウザはonloadで処理（従来の動作）
                 ui.img.src = currentImageUrl;
-                if (ui.img.complete && ui.img.naturalWidth > 0) {
-                    setVisible(ui.img, true);
-                    applyFilters();
-                    if (pendingTimerStart) {
-                        pendingTimerStart = false;
-                        timerTickLoop();
-                        if (!document.hidden) animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
-                    }
-                }
+                if (ui.img.complete && ui.img.naturalWidth > 0) onImageReady();
             }
             updateMediaSession();
             if (!skipPreload) updatePreloadQueue();
@@ -413,7 +459,7 @@
                     images = sourceImages;
                 }
                 if (currentItem) {
-                    const newIdx = images.findIndex(function(f){ return f.name === currentItem.name; });
+                    const newIdx = images.findIndex(function(f){ return imageKey(f) === imageKey(currentItem); });
                     if (newIdx > -1) currentIndex = newIdx;
                 }
                 plannedNextIndex = -1;          // 並び順が変わったので次の抽選はやり直し
@@ -478,59 +524,19 @@
             saveUiSettings();
         }
 
-        function toggleFavCurrent() {
-            if(images.length === 0) return;
-            const item = images[currentIndex]; const fname = item.name;
-            if (isFavMode) {
-                dbFavImages = dbFavImages.filter(function(f){ return f.name !== fname; });
-                rebuildFavNameSet();
-                deleteFavFromDB(fname); ui.managePopup.classList.toggle('show', false);
-                if (dbFavImages.length === 0) {
-                    alert("お気に入りが空になりました。通常モードに戻ります。");
-                    isFavMode = false; showFavsOnly = false; showHiddenOnly = false; images = sourceImages;
-                    ui.historyFilterBtn.textContent = '全て (履歴)';
-                    currentIndex = 0; historyList = [0]; historyPos = 0; loadImage();
-                } else {
-                    currentIndex = Math.min(currentIndex, dbFavImages.length - 1);
-                    historyList = [currentIndex]; historyPos = 0;
-                    loadImage();
-                }
-                updateImageCounter();
-                renderHistoryThumbs();
-            } else {
-                const foundIdx = dbFavImages.findIndex(function(f){ return f.name === fname; });
-                if(foundIdx > -1) {
-                    const removed = dbFavImages[foundIdx];
-                    dbFavImages.splice(foundIdx, 1); rebuildFavNameSet(); deleteFavFromDB(fname);
-                    if (removed && typeof removed.data === 'string' && removed.data.indexOf('blob:') === 0) URL.revokeObjectURL(removed.data);
-                    setVisible(ui.favIcon, false);
-                    if (isHistoryPanelOpen && showFavsOnly) renderHistoryThumbs();
-                }
-                else {
-                    const onSaved = function() {
-                        setVisible(ui.favIcon, true);
-                        if (isHistoryPanelOpen && showFavsOnly) renderHistoryThumbs();
-                    };
-                    if (item.data) {
-                        // オンライン素材：URL（または dataURL）から Blob を取得して保存
-                        fetch(item.data).then(function(r){ return r.blob(); })
-                            .then(function(b){ addFavorite(fname, b); onSaved(); })
-                            .catch(function(){ alert('この画像はお気に入りに保存できませんでした（提供元の制限）'); });
-                    } else {
-                        // ローカル画像：File(Blob)をそのまま保存（DataURL化しない＝軽量・高速）
-                        addFavorite(fname, item); onSaved();
-                    }
-                }
-                ui.managePopup.classList.toggle('show', false);
-            }
+        async function toggleFavCurrent() {
+            const item = images[currentIndex];
+            if (!item) return;
+            ui.managePopup.classList.remove('show');
+            return changeFavorites([item],isFavMode || favNameSet.has(imageKey(item)));
         }
+
 
         function skipCurrent() {
             if (images.length === 0 || isFavMode) return;
             const item = images[currentIndex];
-            if (!item || !item.name) return;
-            const fname = item.name;
-            if (!skipNameSet.has(fname)) {
+            const fname = imageKey(item);
+            if (!matchImageKey(skipNameSet,item)) {
                 skipList.push(fname);
                 rebuildSkipNameSet();
                 saveSkipList();

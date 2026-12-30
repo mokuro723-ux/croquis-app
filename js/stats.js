@@ -90,17 +90,79 @@
         /* ════════════════════════════════════════════════════════
            2) カスタムタイマー
         ════════════════════════════════════════════════════════ */
-        window.onTimeSelectChange = function(v){
-            if (v === 'custom') {
-                const input = prompt('時間を入力してください（例: 45 → 45秒 / 1:30 → 1分30秒 / 7m → 7分）', '45');
-                if (input === null) { ui.timeSelect.value = timerSeconds; return; }
-                let sec = 0; const t = String(input).trim();
-                if (/^\d+:\d+$/.test(t)) { const p = t.split(':'); sec = parseInt(p[0],10)*60 + parseInt(p[1],10); }
-                else if (/^\d+\s*m$/i.test(t)) { sec = parseInt(t,10)*60; }
-                else { sec = parseInt(t,10); }
-                if (!sec || sec < 1 || sec > 36000) { alert('1秒〜10時間の範囲で入力してください'); ui.timeSelect.value = timerSeconds; return; }
+        const timeDialog = document.getElementById('time-dialog');
+        const timeInput = document.getElementById('time-input');
+        const timeApply = document.getElementById('time-apply');
+        let resumeAfterEdit = false;
+        let pausedMs;
+
+        // 全角入力にも対応。途中までしか読めない入力は適用しない。
+        function parseDuration(value){
+            const t = value.normalize('NFKC').trim();
+            const pair = /^(\d+):([0-5]?\d)$/.exec(t);
+            const sec = pair ? Number(pair[1])*60 + Number(pair[2])
+                : /^\d+\s*m$/i.test(t) ? parseInt(t,10)*60
+                : /^\d+$/.test(t) ? Number(t) : 0;
+            return sec >= 1 && sec <= 36000 ? sec : 0;
+        }
+
+        window.previewDuration = function(){
+            const sec = parseDuration(timeInput.value);
+            const m = Math.floor(sec/60), s = sec%60;
+            const preview = document.getElementById('time-preview');
+            preview.textContent = sec ? (m ? m+'分' : '') + (s ? s+'秒' : '')
+                : '1秒〜10時間で入力してください（秒の欄は0〜59）';
+            timeInput.setAttribute('aria-invalid', String(!sec));
+            timeApply.disabled = !sec;
+            const special = hmActive || ui.phase.classList.contains('cl-chip');
+            timeApply.textContent = special ? '通常練習に変更'
+                : sec === timerSeconds && images.length ? 'やり直す' : '設定する';
+            timeDialog.querySelectorAll('[data-sec]').forEach(btn => {
+                btn.setAttribute('aria-pressed', String(Number(btn.dataset.sec) === sec));
+            });
+        };
+
+        window.openDuration = function(custom){
+            if (timeDialog.open) return;
+            if (typeof timeDialog.showModal !== 'function') {
+                const value = prompt('練習時間（秒数、1:30、7m）', String(timerSeconds));
+                if (value === null) return;
+                const sec = parseDuration(value);
+                if (!sec) return alert('1秒〜10時間で入力してください');
                 ensureTimeOption(sec);
                 setTimer(sec);
+                return;
+            }
+            resumeAfterEdit = isRunning;
+            pausedMs = isRunning && !pendingTimerStart ? Math.max(1, expectedEndTime - Date.now()) : undefined;
+            if (isRunning) stopTimer();
+            timeInput.value = String(timerSeconds);
+            document.getElementById('time-note').textContent =
+                (hmActive || ui.phase.classList.contains('cl-chip')) ? '適用すると現在のモードを終了します。'
+                : !images.length ? '' : resumeAfterEdit ? '適用すると今の画像で最初から再生します。'
+                : '今の画像の残り時間をリセットします。';
+            previewDuration();
+            timeDialog.showModal();
+            if (custom) { timeInput.focus(); timeInput.select(); }
+        };
+
+        window.applyDuration = function(){
+            const sec = parseDuration(timeInput.value);
+            if (!sec) return;
+            ensureTimeOption(sec);
+            pausedMs = undefined;
+            setTimer(sec);
+            timeDialog.close();
+        };
+        window.finishDuration = function(){
+            if (resumeAfterEdit && images.length && !isRunning) startTimer(pausedMs);
+            resumeAfterEdit = false;
+        };
+        window.onTimeSelectChange = function(v){
+            if (v === 'custom') {
+                ensureTimeOption(timerSeconds);
+                ui.timeSelect.value = String(timerSeconds);
+                openDuration(true);
             } else {
                 setTimer(parseInt(v, 10));
             }
@@ -147,7 +209,8 @@
         };
         window.tagToggleCurrent = function(tag, checked){
             if (images.length === 0) return;
-            const fname = images[currentIndex] && images[currentIndex].name;
+            const item = images[currentIndex];
+            const fname = matchImageKey(tagSets[tag] || new Set(),item) || imageKey(item);
             if (!fname) return;
             const arr = tagsData[tag] || (tagsData[tag] = []);
             const idx = arr.indexOf(fname);
@@ -165,7 +228,7 @@
             if (isFavMode) { alert('お気に入りモード中はタグ絞り込みできません。先に「全て」に戻してください。'); return; }
             const set = tagSets[tag];
             if (!set || set.size === 0) { alert('このタグにはまだ画像がありません'); return; }
-            const filtered = sourceImages.filter(function(it){ return set.has(it.name); });
+            const filtered = sourceImages.filter(function(it){ return matchImageKey(set,it); });
             if (filtered.length === 0) { alert('現在読み込まれている画像の中に、このタグの画像がありません'); return; }
             croquisTagFilter = tag;
             images = filtered;
@@ -198,7 +261,7 @@
                 const row = document.createElement('div'); row.className = 'tag-row';
                 const label = document.createElement('label');
                 const cb = document.createElement('input'); cb.type = 'checkbox';
-                cb.checked = !!(fname && tagSets[tag] && tagSets[tag].has(fname));
+                cb.checked = !!(fname && tagSets[tag] && matchImageKey(tagSets[tag],images[currentIndex]));
                 cb.disabled = !fname;
                 cb.addEventListener('change', function(){ tagToggleCurrent(tag, cb.checked); });
                 const span = document.createElement('span'); span.textContent = tag;
@@ -311,10 +374,14 @@
                 else if (src === 'cma') results = await olFetchCma(q);
                 else results = await olFetchCommons(q);
                 if (token !== olSearchToken) return;
-                olResults = results;
+                olResults = results.filter(r => {
+                    r.url = referenceUrl(r.url);
+                    r.thumb = referenceUrl(r.thumb) || r.url;
+                    return !!r.url;
+                });
                 olResults.forEach(function(_, i){ olSelected.add(i); }); // デフォルト全選択
                 olRenderGrid();
-                olStatus(results.length > 0 ? (results.length + '枚 見つかりました（タップで選択を切り替え）') : '見つかりませんでした。別のキーワードを試してください（英語推奨）');
+                olStatus(olResults.length > 0 ? (olResults.length + '枚 見つかりました（タップで選択を切り替え）') : '見つかりませんでした。別のキーワードを試してください（英語推奨）');
             } catch (e) {
                 if (token !== olSearchToken) return;
                 olStatus('⚠ 取得に失敗しました。通信環境を確認してもう一度お試しください。');
@@ -325,7 +392,7 @@
             const url = 'https://commons.wikimedia.org/w/api.php?action=query&format=json&origin=*'
                 + '&generator=search&gsrsearch=' + encodeURIComponent(q)
                 + '&gsrnamespace=6&gsrlimit=40&prop=imageinfo&iiprop=url|mime&iiurlwidth=1280';
-            const res = await fetch(url);
+            const res = await fetchWithLimit(url);
             const data = await res.json();
             const pages = (data.query && data.query.pages) ? Object.values(data.query.pages) : [];
             const out = [];
@@ -341,7 +408,7 @@
         }
 
         async function olFetchMet(q){
-            const sres = await fetch('https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=' + encodeURIComponent(q));
+            const sres = await fetchWithLimit('https://collectionapi.metmuseum.org/public/collection/v1/search?hasImages=true&q=' + encodeURIComponent(q));
             const sdata = await sres.json();
             const ids = (sdata.objectIDs || []).slice(0, 30);
             const out = [];
@@ -349,7 +416,7 @@
             for (let i = 0; i < ids.length; i += 10) {
                 const chunk = ids.slice(i, i + 10);
                 const settled = await Promise.allSettled(chunk.map(function(id){
-                    return fetch('https://collectionapi.metmuseum.org/public/collection/v1/objects/' + id).then(function(r){ return r.json(); });
+                    return fetchWithLimit('https://collectionapi.metmuseum.org/public/collection/v1/objects/' + id).then(function(r){ return r.json(); });
                 }));
                 settled.forEach(function(s){
                     if (s.status !== 'fulfilled') return;
@@ -365,7 +432,7 @@
 
         async function olFetchAic(q){
             const u = 'https://api.artic.edu/api/v1/artworks/search?q=' + encodeURIComponent(q) + '&limit=40&fields=id,title,image_id';
-            const d = await (await fetch(u)).json();
+            const d = await (await fetchWithLimit(u)).json();
             return (d.data || []).filter(function(a){ return a.image_id; }).map(function(a){
                 return { name: 'web_aic_' + a.id, cors: true,
                     url:   'https://www.artic.edu/iiif/2/' + a.image_id + '/full/843,/0/default.jpg',
@@ -375,7 +442,7 @@
 
         async function olFetchCma(q){
             const u = 'https://openaccess-api.clevelandart.org/api/artworks/?q=' + encodeURIComponent(q) + '&has_image=1&limit=40';
-            const d = await (await fetch(u)).json();
+            const d = await (await fetchWithLimit(u)).json();
             return (d.data || []).filter(function(a){ return a.images && a.images.web && a.images.web.url; }).map(function(a){
                 return { name: 'web_cma_' + a.id, url: a.images.web.url, thumb: a.images.web.url, cors: true };
             });
@@ -406,14 +473,7 @@
             });
             if (items.length === 0) { olStatus('画像が選択されていません'); return; }
             croquisTagFilter = null;
-            if (replace || sourceImages.length === 0) {
-                applyLoadedFiles(items);
-            } else {
-                items.forEach(function(it){ sourceImages.push(it); originalOrder.push(it); });
-                if (!isFavMode) images = sourceImages;
-                updateImageCounter();
-                if (typeof updatePreloadQueue === 'function') updatePreloadQueue();
-            }
+            applyLoadedFiles(items, !replace);
             toggleOnlinePanel();
         };
 

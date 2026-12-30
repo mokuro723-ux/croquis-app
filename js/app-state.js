@@ -230,64 +230,160 @@
 
         function initDB() {
             return new Promise((resolve) => {
-                let request = indexedDB.open(dbName, 1);
+                let request;
+                try { request = indexedDB.open(dbName, 1); }
+                catch (err) { showToast('端末の保存機能を利用できません'); resolve(); return; }
                 request.onupgradeneeded = function(e) { e.target.result.createObjectStore(storeName, { keyPath: "name" }); };
                 request.onsuccess = function(e) { db = e.target.result; resolve(); };
-                request.onerror = function() { resolve(); };
+                request.onerror = function() { showToast('お気に入りの保存先を開けませんでした'); resolve(); };
             });
         }
-        // data には Blob を保存する（v3〜）。旧データの dataURL文字列もそのまま保存できる（後方互換）。
-        function saveFavToDB(name, data) {
-            if (!db) return;
-            const tx = db.transaction(storeName, "readwrite");
-            tx.onerror = function() {};
-            tx.objectStore(storeName).put({ name: name, data: data, timestamp: Date.now() });
+        // DBのキー列は旧版と共通。既存行は書き換えず、表示名と保存キーを分離する。
+        const imageIds = new WeakMap();
+        function imageKey(item) { return item && (imageIds.get(item) || item.id || item.name); }
+        async function identifyImage(item) {
+            if (imageIds.has(item) || item.id) return;
+            const web = typeof item.data === 'string';
+            if (!globalThis.crypto?.subtle) {
+                // 非HTTPSでのローカル確認用。お気に入りの上書きはDBのaddでも防ぐ。
+                imageIds.set(item, web ? 'url/' + item.data : ['file',item.name,item.size,item.lastModified,item.webkitRelativePath].join('/'));
+                return;
+            }
+            const bytes = web ? new TextEncoder().encode(item.data) : await item.arrayBuffer();
+            const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+            imageIds.set(item, (web ? 'url/' : 'file/') + Array.from(hash, n => n.toString(16).padStart(2,'0')).join(''));
         }
-        /** File/Blob を“そのまま”IndexedDB に保存し、表示用の blob: URL を返す（DataURL化しない＝軽量・高速）*/
-        function saveFavFileToDB(item) {
-            return new Promise(function(resolve) {
-                try { saveFavToDB(item.name, item); resolve(URL.createObjectURL(item)); }
-                catch(_) { resolve(null); }
+        // 旧タグ・非表示は同名候補が複数なら自動で割り当てない。
+        function matchImageKey(set, item) {
+            const key = imageKey(item);
+            if (set.has(key)) return key;
+            if (!item || !set.has(item.name)) return null;
+            return sourceImages.some(x => x.name === item.name && imageKey(x) !== key) ? null : item.name;
+        }
+        function writeFavorites(change) {
+            return new Promise((resolve, reject) => {
+                if (!db) { reject(new Error('保存先を開けません')); return; }
+                const tx = db.transaction(storeName, 'readwrite');
+                tx.oncomplete = () => resolve();
+                tx.onabort = () => reject(tx.error || new Error('保存中断'));
+                try { change(tx.objectStore(storeName)); }
+                catch (err) { tx.abort(); reject(err); }
             });
         }
-        /** お気に入りに1枚追加（Blobを保存し、メモリには blob: URL を持たせる）。表示用URLを返す */
-        function addFavorite(name, blob) {
-            saveFavToDB(name, blob);
-            const u = URL.createObjectURL(blob);
-            dbFavImages.push({ name: name, data: u });
-            rebuildFavNameSet();
-            return u;
+        let favoriteBusy = false, favoritesLoaded = false;
+        async function changeFavorites(items, remove) {
+            if (!favoritesLoaded) { showToast('お気に入りの読み込み中です'); return false; }
+            if (favoriteBusy) { showToast('お気に入りを更新中です'); return false; }
+            favoriteBusy = true;
+            try {
+                const unique = new Map();
+                for (const item of items) {
+                    await identifyImage(item);
+                    unique.set(imageKey(item), item);
+                }
+                const changed = [];
+                for (const [key,item] of unique) {
+                    const saved = dbFavImages.includes(item) ? item : dbFavImages.find(f => imageKey(f) === key);
+                    if (remove) {
+                        if (saved) changed.push(saved);
+                    } else if (!saved) {
+                        let blob = item;
+                        if (item.data) {
+                            const response = await fetchWithLimit(item.data);
+                            blob = await response.blob();
+                        }
+                        if (!(blob instanceof Blob) || !blob.size) throw new Error('画像が空です');
+                        const temp = URL.createObjectURL(blob);
+                        try {
+                            const check = new Image();
+                            check.src = temp;
+                            await check.decode();
+                        } finally { URL.revokeObjectURL(temp); }
+                        changed.push({ name:key, displayName:item.name, data:blob, timestamp:Date.now() });
+                    }
+                }
+                if (!changed.length) return true;
+                await writeFavorites(store => {
+                    for (const row of changed) {
+                        if (remove) store.delete(row.dbKey);
+                        else store.add(row);
+                    }
+                });
+                const current = images[currentIndex];
+                if (remove) {
+                    // 削除済みBlobのURLが先読み枠に残ると同一内容のローカル画像が開けなくなる。
+                    clearPreloadUrl();
+                    const removed = new Set(changed);
+                    dbFavImages = dbFavImages.filter(f => !removed.has(f));
+                    for (const f of changed) if (f.data.startsWith('blob:')) URL.revokeObjectURL(f.data);
+                } else {
+                    for (const row of changed) dbFavImages.push(favoriteView(row));
+                }
+                rebuildFavNameSet();
+                if (isFavMode) {
+                    isFavMode = dbFavImages.length > 0;
+                    images = isFavMode ? dbFavImages : sourceImages;
+                    if (!isFavMode) {
+                        showFavsOnly = showHiddenOnly = false;
+                        ui.historyFilterBtn.textContent = '全て (履歴)';
+                    }
+                    clearPreloadUrl();
+                    const index = images.indexOf(current);
+                    currentIndex = index >= 0 ? index : Math.max(0,Math.min(currentIndex,images.length-1));
+                    historyList = images.length ? [currentIndex] : [];
+                    historyPos = historyList.length - 1;
+                    if (!images.length) stopTimer();
+                    loadImage();
+                }
+                setVisible(ui.favIcon, favNameSet.has(imageKey(images[currentIndex])));
+                updateImageCounter();
+                if (isHistoryPanelOpen) renderHistoryThumbs();
+                return true;
+            } catch (error) {
+                console.warn('croquis: お気に入り更新失敗',error);
+                alert('お気に入りを更新できませんでした。画像形式・保存容量・通信を確認し、再度お試しください。');
+                return false;
+            } finally { favoriteBusy = false; }
         }
-        function deleteFavFromDB(name) {
-            if (!db) return;
-            const tx = db.transaction(storeName, "readwrite");
-            tx.onerror = function() {};
-            tx.objectStore(storeName).delete(name);
+        function favoriteView(row) {
+            return { name:row.displayName || row.name, dbKey:row.name, id:row.name,
+                data:row.data instanceof Blob ? URL.createObjectURL(row.data) : row.data };
         }
         function getAllFavsFromDB() {
             return new Promise((resolve) => {
                 if (!db) { resolve([]); return; }
-                let request = db.transaction(storeName, "readonly").objectStore(storeName).getAll();
-                request.onsuccess = function() {
+                let request;
+                try { request = db.transaction(storeName, 'readonly').objectStore(storeName).getAll(); }
+                catch (err) { showToast('お気に入りを読み込めませんでした'); resolve([]); return; }
+                request.onsuccess = async function() {
                     const rows = request.result || [];
-                    // 保存形式が Blob なら表示用の blob: URL に変換（dataURL文字列の旧データはそのまま使う）
-                    rows.forEach(function(r){ if (r && r.data instanceof Blob) r.data = URL.createObjectURL(r.data); });
-                    resolve(rows);
+                    const views = rows.map(favoriteView);
+                    // 旧Blobも内容で照合。削除時は元のキーを使用する。
+                    for (let i=0; i<rows.length; i++) {
+                        const row = rows[i];
+                        if (row.displayName || !(row.data instanceof Blob)) continue;
+                        try { await identifyImage(row.data); views[i].id = imageKey(row.data); }
+                        catch (err) { console.warn('旧画像の識別を保留',err); }
+                    }
+                    resolve(views);
                 };
-                request.onerror = function() { resolve([]); };
+                request.onerror = function() { showToast('お気に入りを読み込めませんでした'); resolve([]); };
             });
         }
         /** skipList を debounce 付きで localStorage に保存する */
-        const saveSkipList = debounce(flushSkipList, TIMING.SAVE_DEBOUNCE_MS);
+        let skipDirty = false;
+        const deferSkipList = debounce(flushSkipList, TIMING.SAVE_DEBOUNCE_MS);
+        function saveSkipList() { skipDirty = true; deferSkipList(); }
         /** skipList を localStorage に即時保存（beforeunload用） */
         function flushSkipList() {
+            skipDirty = false;
             CroquisStore.setJSON(CROQUIS_KEYS.SKIPS, skipList, 'skip一覧');
         }
 
         // お気に入りの「永続 blob: URL」集合。プリロード等の自動revokeから守るために使う。
         let favUrlSet = new Set();
         function rebuildFavNameSet() {
-            favNameSet = new Set(dbFavImages.map(function(f){ return f.name; }));
+            favNameSet = new Set(dbFavImages.map(function(f){ return imageKey(f); }));
             favUrlSet  = new Set(dbFavImages.map(function(f){ return f.data; })
                 .filter(function(d){ return typeof d === 'string' && d.indexOf('blob:') === 0; }));
         }
@@ -299,15 +395,7 @@
         function hasUnskippedInCurrentPool() {
             if (isFavMode) return true;
             if (!images || images.length === 0) return false;
-            // skipNameSet の交差数が images.length 未満なら未スキップが存在する
-            let skipped = 0;
-            for (let i = 0; i < images.length; i++) {
-                if (skipNameSet.has(images[i].name)) {
-                    skipped++;
-                    if (skipped < images.length) return true; // 早期終了：まだ未スキップあり
-                }
-            }
-            return skipped < images.length;
+            return images.some(item => !matchImageKey(skipNameSet,item));
         }
 
         function isIOSDevice() {
@@ -437,6 +525,8 @@
             await initDB();
             dbFavImages = await getAllFavsFromDB();
             rebuildFavNameSet();
+            favoritesLoaded = true;
+            setVisible(ui.favIcon, favNameSet.has(imageKey(images[currentIndex])));
             initMediaSession();
             reflectUiSettings();
             updateImageCounter();   // 起動直後：画像0枚なら空状態の入口を出す
@@ -456,6 +546,7 @@
 
         function handleVisibilityChange() {
             if (document.hidden) {
+                if (skipDirty) flushSkipList();
                 cancelAnimationFrame(animationFrameId);
                 animationFrameId = null;
                 // PiP中でない場合はtimerTickLoopも停止して電力消費を抑える
@@ -463,22 +554,15 @@
                     clearTimeout(timerTickId); timerTickId = null;
                 }
             } else {
-                if (isRunning) {
-                    const now = Date.now();
-                    if (expectedEndTime <= now) {
-                        remaining = 0;
-                        updateTimerText(0);
-                        ui.prog.style.width = '0%';
-                        flashScreen();
-                        hmActive ? hmNextPhase() : nextImage();
-                        return;
-                    }
-                    remaining = Math.ceil((expectedEndTime - now) / 1000);
-                    updateTimerText(remaining);
-                    // バックグラウンドで止まっていた場合は再起動
-                    if (!timerTickId) timerTickLoop();
+                if (isRunning && !pendingTimerStart && !window.classResting?.()) {
+                    clearTimeout(timerTickId);
+                    timerTickId = null;
                     cancelAnimationFrame(animationFrameId);
-                    animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
+                    animationFrameId = null;
+                    // 通常満了と同じ経路で統計・クラス進行を一度だけ処理する。
+                    timerTickLoop();
+                    if (isRunning && !pendingTimerStart && !window.classResting?.() && !animationFrameId)
+                        animationFrameId = requestAnimationFrame(updateSmoothTimerRAF);
                 }
                 // スリープ復帰時にDocument PiPが消えていたら自動再接続
                 if (isPiP && !documentPipWindow && 'documentPictureInPicture' in window) {
@@ -560,8 +644,9 @@
             breakSeconds = breakDurationSec;
             ui.breakCountdown.textContent = breakSeconds;
             clearInterval(breakCountdownTimer);
+            const end = Date.now() + breakSeconds*1000;
             breakCountdownTimer = setInterval(function() {
-                breakSeconds--;
+                breakSeconds = Math.max(0,Math.ceil((end-Date.now())/1000));
                 ui.breakCountdown.textContent = breakSeconds;
                 if (breakSeconds <= 0) endBreak();
             }, 1000);
@@ -572,8 +657,9 @@
             breakSeconds = breakDurationSec;
             ui.breakCornerCount.textContent = breakSeconds;
             clearInterval(breakCountdownTimer);
+            const end = Date.now() + breakSeconds*1000;
             breakCountdownTimer = setInterval(function() {
-                breakSeconds--;
+                breakSeconds = Math.max(0,Math.ceil((end-Date.now())/1000));
                 ui.breakCornerCount.textContent = breakSeconds;
                 if (breakSeconds <= 0) endCornerBreak();
             }, 1000);
