@@ -83,6 +83,15 @@ const Warmup = (function(){
     ];
 
     const tasks = {
+        vase: {name:'壺と顔', aim:'横顔の反対側を描く',
+            draw:'左の横顔を額・鼻・口と呼びながらなぞり、右に鏡写しで描こう。迷ったら中央の空白の幅を見よう。',
+            check:'青い線が左右対称の目安。左右の出っ張りの高さを一つ合わせよう。'},
+        hand: {name:'手のしわ', aim:'自分の手を見てゆっくり描く',
+            draw:'空いた手を軽く丸め、手のひらのしわを一つ選ぼう。描く手を見ず、しわの小さな枝分かれまでゆっくり追おう。',
+            check:'手のひらと線を見比べ、細かな折れや枝分かれを一つ見つけよう。位置のずれは気にしなくて大丈夫。'},
+        modified: {name:'修正輪郭', aim:'時々手元を見て位置を確かめる',
+            draw:'外周の一区間をゆっくり描こう。曲がり角で手を止めて紙面を見て、次の線の出発点を確かめよう。',
+            check:'カーブが直線に変わる位置を見比べ、一か所だけ描き直そう。'},
         angle: {name:'傾きと比率', aim:'3点を結んで長さを比べる',
             draw:'青い3点を写して三角形に。1辺ごとに見本に戻り、傾きと長さを比べよう。',
             check:'一番長い辺の傾きは同じ？　ずれた頂点を一つ直そう。'},
@@ -102,7 +111,9 @@ const Warmup = (function(){
             draw:'逆さのまま、外形の折れやカーブを一区切りずつ写そう。最後に両方を正立に戻します。',
             check:'正立で見ると離れた端の位置は合っている？　一か所だけ直そう。'}
     };
-    const plans = {basic:['angle','gap','whole'], full:['blind','angle','gap','light','whole']};
+    const plans = {basic:['angle','gap','whole'], full:['blind','angle','gap','light','whole'],
+        observe:['vase','hand','modified']};
+    let duration, auto, revealed, total, instruction;
     let plan, motif, sequence, index, reviewing, paper, paused, end, left, tickId, resumeMs;
     let strokes = [], active = null;
     const results = [];
@@ -120,6 +131,17 @@ const Warmup = (function(){
         g.lineWidth = 3;
         const tone = (d,fill) => { g.fillStyle = fill; g.fill(new Path2D(d),'evenodd'); };
         const line = d => g.stroke(new Path2D(d));
+        if (task === 'vase'){
+            // 自作の横顔。中央の空間を見ながら反対側を描き足す。
+            const profile = 'M86 46 C122 69 148 97 132 126 Q126 136 135 145 L166 182 Q170 190 142 193 L139 204 Q158 212 139 217 Q153 224 137 232 Q128 237 135 251 C147 279 106 265 97 278 Q74 315 113 354';
+            line('M86 46 H314 M113 354 H287');
+            line(profile);
+            if (reviewing && (!answer || !guide.hidden)){
+                g.translate(400,0); g.scale(-1,1); g.strokeStyle='#007694'; line(profile);
+            }
+            g.restore();
+            return;
+        }
         const shape = (d,fill=paperColor) => { tone(d,fill); line(d); };
         if (!answer || !['angle','gap','light'].includes(task)) model.paint(shape,line,tone);
         const blue = '#007694';
@@ -150,7 +172,9 @@ const Warmup = (function(){
         resumeMs = isRunning ? (pendingTimerStart ? remaining*1000 : Math.max(1, expectedEndTime-Date.now())) : 0;
         if (isRunning) stopTimer();
         const prefs = CroquisStore.getJSON(CROQUIS_KEYS.WARMUP,{});
-        plan = ['one','basic','full'].includes(prefs.plan) ? prefs.plan : 'basic';
+        plan = ['one','basic','full','observe'].includes(prefs.plan) ? prefs.plan : 'basic';
+        el('duration').value = [50,120,300,600].includes(prefs.duration) ? prefs.duration : 0;
+        el('auto').checked = prefs.auto === true;
         motif = Number.isInteger(prefs.next) && motifs[prefs.next] ? prefs.next : 0;
         el('single').value = Object.keys(tasks).includes(prefs.single) ? prefs.single : 'angle';
         el('paper').checked = prefs.paper === true;
@@ -178,7 +202,13 @@ const Warmup = (function(){
             li.append(strong, tasks[id].aim);
             return li;
         }));
-        el('start').textContent = sequence.length+'分の練習を始める';
+        el('motifs').hidden = sequence.every(id=>['hand','vase'].includes(id));
+        duration = Number(el('duration').value);
+        auto = duration > 0 && el('auto').checked;
+        el('auto-label').hidden = !duration;
+        el('pace').textContent = !duration ? '「見比べる」を押すまで描けます。見直しも時間制限なし。' :
+            auto ? '時間が来ると見直しに移り、10秒後に次へ進みます。' : '時間が来ると見直しに移ります。見直しは時間制限なし。';
+        el('start').textContent = sequence.length === 1 ? tasks[sequence[0]].name+'を始める' : '練習を始める';
     }
     function chooseMotif(e){
         const b = e.target.closest('button');
@@ -190,7 +220,7 @@ const Warmup = (function(){
     function start(){
         paper = el('paper').checked;
         CroquisStore.setJSON(CROQUIS_KEYS.WARMUP, {
-            plan, paper, single:el('single').value, next:(motif+1)%motifs.length
+            plan, paper, duration, auto, single:el('single').value, next:(motif+1)%motifs.length
         }, '観察ウォームアップ');
         index = 0;
         el('menu').hidden = true;
@@ -216,36 +246,54 @@ const Warmup = (function(){
                 p.x = 400-p.x; p.y = 400-p.y;
             }
         }
-        left = check ? 10000 : 50000;
+        revealed = false;
+        total = check ? (auto ? 10000 : 0) : duration*1000;
+        left = total;
+        el('progress').hidden = !total;
+        el('extend').hidden = !total;
+        const vase = id === 'vase', hand = id === 'hand';
+        el('stage').classList.toggle('solo',hand || vase);
+        el('stage').classList.toggle('hand',hand);
+        el('stage').classList.toggle('vase',vase);
+        ref.parentElement.hidden = hand || (vase && !paper);
+        el('record').hidden = paper || check || !['blind','hand'].includes(id);
         end = performance.now()+left;
         dialog.classList.toggle('reviewing',check);
         el('title').textContent = (index+1)+' / '+sequence.length+'　'+task.name;
-        el('instruction').textContent = check ? '見比べ　'+ (flipped && paper ? '紙を180°回そう。' : '')+task.check :
-            task.draw.replace('{gap}',motifs[motif].gapName);
+        instruction = check ? '見比べ　'+ (flipped && paper ? '紙を180°回そう。' : '')+task.check :
+            (vase && paper ? '紙に左側と上下の横線を写そう。' : '') + task.draw.replace('{gap}',motifs[motif].gapName);
+        el('instruction').textContent = instruction;
         el('next').textContent = !check ? '見比べる' : index+1 === sequence.length ? '仕上げる' : '次へ';
         el('compare').disabled = !check;
-        el('compare').hidden = !check || paper;
-        setOverlay(check);
-        el('hint').textContent = id === 'blind' && !check ? '線は最後に現れます' : '見本と同じ位置・大きさで描く';
+        el('compare').hidden = !check || paper || hand;
+        setOverlay(check && !hand);
+        el('hint').textContent = blind() ? '見比べると線が現れます' : vase ? '' : '見本と同じ位置・大きさで描く';
         ref.setAttribute('aria-label',motifs[motif].name+'のお手本');
-        paint(ref,id);
-        if (check) paint(guide,id,true);
+        if (!hand) paint(ref,id);
+        if (check && !hand && !vase) paint(guide,id,true);
         redraw();
         clock();
     }
     function clock(){
-        const seconds = Math.ceil(left/1000);
-        el('clock').textContent = '0:'+String(seconds).padStart(2,'0');
-        el('progress').value = 60 - left/1000 - (reviewing ? 0 : 10);
+        const seconds = total ? Math.ceil(left/1000) : Math.floor(-left/1000);
+        el('clock').textContent = (total ? '' : '経過 ')+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+        el('progress').max = total || 1;
+        el('progress').value = total-left;
+    }
+    function extend(){
+        if (!total) return;
+        total += 60000; left += 60000; end += 60000;
+        clock();
     }
     function tick(){
         if (paused) return;
-        left = Math.max(0,end-performance.now());
+        left = total ? Math.max(0,end-performance.now()) : end-performance.now();
         clock();
-        if (left === 0 && !active) { playSound(); next(); }
+        if (total && left === 0 && !active) { playSound(); next(); }
     }
     function next(){
         if (active || el('session').hidden) return;
+        if (paused) pause();
         if (!reviewing) { begin(true); return; }
         if (!paper) collect();
         if (++index < sequence.length) begin(false);
@@ -256,13 +304,14 @@ const Warmup = (function(){
         paused = !paused;
         if (paused){
             finishStroke();
-            left = Math.max(0,end-performance.now());
+            left = total ? Math.max(0,end-performance.now()) : end-performance.now();
             releaseWakeLock();
         } else {
             end = performance.now()+left;
             acquireWakeLock();
         }
         el('pause').textContent = paused ? '再開' : '一時停止';
+        el('instruction').textContent = paused ? '一時停止中です。「再開」で描けます。' : instruction;
         dialog.classList.toggle('paused',paused);
         clock();
     }
@@ -271,16 +320,29 @@ const Warmup = (function(){
     });
     function setOverlay(on){
         guide.hidden = !on;
+        if (sequence[index] === 'vase'){
+            paint(guide,'vase',true);
+            guide.hidden = false;
+        }
         el('compare').setAttribute('aria-pressed',on);
     }
-    function compare(){ if (reviewing) setOverlay(guide.hidden); }
+    function compare(){ if (reviewing) setOverlay(el('compare').getAttribute('aria-pressed') !== 'true'); }
 
     // 手元を見ない課題も線は記録し、見比べに移るまで表示を待つ。
     const ctx = ink.getContext('2d');
     ctx.scale(ink.width/400,ink.height/400);
     ctx.lineJoin = ctx.lineCap = 'round';
     ctx.lineWidth = 2.1;
-    function blind(){ return !reviewing && sequence[index] === 'blind'; }
+    function blind(){ return !reviewing && !revealed && ['blind','hand'].includes(sequence[index]); }
+    function count(){
+        el('count').textContent = (active ? '記録中' : strokes.length+'本記録') + (blind() ? '・線は非表示' : '・表示中');
+        el('reveal').textContent = blind() ? '線を表示' : '線を隠す';
+    }
+    function reveal(){
+        if (active) return;
+        revealed = !revealed;
+        redraw();
+    }
     function drawStroke(stroke,from=0){
         const points = stroke.points;
         ctx.strokeStyle = stroke.color;
@@ -291,9 +353,10 @@ const Warmup = (function(){
         ctx.stroke();
     }
     function redraw(){
+        count();
         ctx.clearRect(0,0,400,400);
         if (!blind()) strokes.forEach(s=>drawStroke(s));
-        el('hint').hidden = reviewing || strokes.length > 0;
+        el('hint').hidden = reviewing || strokes.length > 0 || revealed;
         el('undo').disabled = !strokes.length;
     }
     function point(e){
@@ -304,6 +367,7 @@ const Warmup = (function(){
         if (active || !e.isPrimary || e.button !== 0 || paused) return;
         ink.setPointerCapture(e.pointerId);
         active = {id:e.pointerId, points:[point(e)],color:reviewing ? '#c53323' : dark};
+        count();
         el('hint').hidden = true;
         if (!blind()) drawStroke(active);
     });
@@ -316,15 +380,24 @@ const Warmup = (function(){
     });
     function finishStroke(e){
         if (!active || (e && active.id !== e.pointerId)) return;
+        // 短い払いで移動イベントが省かれても、点だけで終わらないようにする。
+        if (e?.type === 'pointerup'){
+            const last = active.points.length-1;
+            const p = point(e), q = active.points[last];
+            if (p.x !== q.x || p.y !== q.y){
+                active.points.push(p);
+                if (!blind()) drawStroke(active,last);
+            }
+        }
         strokes.push(active);
         active = null;
+        count();
         el('undo').disabled = false;
     }
     ink.addEventListener('pointerup',finishStroke);
     ink.addEventListener('lostpointercapture',finishStroke);
-    ink.addEventListener('pointercancel',e=>{
-        if (active?.id === e.pointerId) { active = null; redraw(); }
-    });
+    // OSのジェスチャー等で中断されても、取得済みの点までは残す。
+    ink.addEventListener('pointercancel',finishStroke);
     function undo(){
         if (!active && strokes.length) { strokes.pop(); redraw(); }
     }
@@ -345,10 +418,17 @@ const Warmup = (function(){
         g.fillStyle = dark;
         g.font = 'bold 32px sans-serif';
         g.fillText((index+1)+'  '+tasks[sequence[index]].name,36,55);
-        g.drawImage(ref,0,60,720,720);
-        g.drawImage(ink,720,60,720,720);
-        g.fillStyle = '#d9dedf';
-        g.fillRect(719,60,2,700);
+        const id = sequence[index];
+        if (id !== 'hand'){
+            g.drawImage(ref,0,60,720,720);
+            g.fillStyle = '#d9dedf';
+            g.fillRect(719,60,2,700);
+        }
+        if (id === 'vase'){
+            setOverlay(false);
+            g.drawImage(guide,720,60,720,720);
+        }
+        g.drawImage(ink,id === 'hand' ? 360 : 720,60,720,720);
         results.push(canvas);
     }
     function stop(){
@@ -365,6 +445,9 @@ const Warmup = (function(){
         el('done').hidden = false;
         el('transfer').textContent = '次のクロッキーでは、'+({
             angle:'肩と腰の傾きを、一本ごとに見本に戻って確かめよう。',
+            hand:'手のひらのしわと同じように、服の折れ目を一つ追おう。',
+            modified:'ひじでいったん止まり、手首への線の出発点を見直そう。',
+            vase:'胴の左右の輪郭を同じ高さで比べてみよう。',
             gap:'腕と胴の間のすき間を、ひとつの形として見よう。',
             whole:'上下左右の端を置いてから、腕と胴の間のすき間を見よう。',
             blind:'輪郭が曲がるところで手を止め、次の線を目で追おう。',
@@ -415,5 +498,5 @@ const Warmup = (function(){
         b.append(c,m.name);
         el('motifs').append(b);
     });
-    return {open,chooseMotif,choosePlan,preview,start,next,pause,undo,compare,key,save,again,retry,close};
+    return {open,chooseMotif,choosePlan,preview,start,next,pause,undo,compare,key,save,again,retry,close,extend,reveal};
 })();

@@ -32,6 +32,10 @@
         bind('wu-motifs', 'click', Warmup.chooseMotif);
         bind('wu-plans', 'click', Warmup.choosePlan);
         bind('wu-single', 'change', Warmup.preview);
+        bind('wu-duration', 'change', Warmup.preview);
+        bind('wu-auto', 'change', Warmup.preview);
+        bind('wu-extend', 'click', Warmup.extend);
+        bind('wu-reveal', 'click', Warmup.reveal);
         bind('wu-start', 'click', Warmup.start);
         bind('wu-pause', 'click', Warmup.pause);
         bind('wu-undo', 'click', Warmup.undo);
